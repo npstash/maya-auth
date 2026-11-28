@@ -121,6 +121,7 @@ run.sh delete-keyring-secret NAME ...    # delete them, and the key files they o
 run.sh delete-all-keyring-secrets        # delete all of them, and the key files they open
 run.sh push-enrol                        # commit and push new recipient files; see "Push"
 run.sh list-systems                      # the names of all systems; only in a terminal, needs the passphrase
+run.sh list-systems --details            # each system as get-system shows it; no values
 run.sh edit SYSTEM ...                   # write edit files; see "Edit"
 run.sh sync                              # apply the edit files
 run.sh get-system SYSTEM                 # url, secret names, authority info; no values

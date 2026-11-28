@@ -184,3 +184,4 @@
 - 20261126-01 Nestor 3a8a504e75f1 A systemd-creds provider reads a key passphrase from the systemd credential that its provider line names
 - 20261126-02 Nestor 3a8a504e75f1 A Store can select one recipient by name and can turn off the access log
 - 20261126-03 Nestor 3a8a504e75f1 secrets_proxy gets a vaultkeeper provider that reads credentials through a Unix socket
+- 20261128-01 Nestor 7eb600c370dc list-systems --details prints each system as get-system does: the name, the url, the secret names and the authority info

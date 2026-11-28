@@ -1809,14 +1809,19 @@ def _recommend_rotation(vault: str | None, home: str | None, what: str) -> None:
           f"Rotate the master key: run this command in a terminal, it needs the passphrase:\n  {command}")
 
 
+def _complete_vault(prefix: str, **_: object) -> list[str]:
+    """The names of the found vaults that start with `prefix`, for bash completion of --vault and --to-vault."""
+    return [n for n in known_vaults() if n.startswith(prefix)]
+
+
 def main(argv: list[str] | None = None) -> int:
     global _CLI
     _CLI = True
     ap = argparse.ArgumentParser(prog="credstore", description="Credential vault (see docs/clone-keys.md).")
     where = ap.add_mutually_exclusive_group()
     where.add_argument("--vault-home", metavar="DIR", help="the folder of the vault")
-    where.add_argument("--vault", metavar="NAME",
-                       help="the folder name of the vault, e.g. vault-main, found by .gitmodules or dependencies.txt")
+    vault = where.add_argument("--vault", metavar="NAME",
+                               help="the folder name of the vault, e.g. vault-main, found by .gitmodules or dependencies.txt")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("create-vault", help="create a vault: master key, admin key, empty vault.json, git hook")
     p = sub.add_parser("enrol", help="make a key pair for this clone; self-enrol in a terminal, else leave a request")
@@ -1841,7 +1846,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("delete-all-keyring-secrets", help="delete each key passphrase, and the key files they open")
     sub.add_parser("push-enrol", help="commit and push the new recipient files of each vault, and the submodule "
                                       "pointers above them; only in a terminal")
-    sub.add_parser("list-systems", help="print the names of all systems; only in a terminal, needs the passphrase")
+    p = sub.add_parser("list-systems", help="print the names of all systems; only in a terminal, needs the passphrase")
+    p.add_argument("--details", action="store_true",
+                   help="print each system as get-system does: url, secret names, authority info; no values")
     p = sub.add_parser("edit", help="write an edit file for each system; secret values empty")
     p.add_argument("systems", nargs="+", metavar="SYSTEM")
     sub.add_parser("sync", help="apply the edit files to the vault, then delete them")
@@ -1870,7 +1877,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("system")
         to = p.add_mutually_exclusive_group(required=True)
         to.add_argument("--to-vault-home", metavar="DIR", help="the folder of the target vault")
-        to.add_argument("--to-vault", metavar="NAME", help="the folder name of the target vault, e.g. vault-main")
+        to_vault = to.add_argument("--to-vault", metavar="NAME", help="the folder name of the target vault, e.g. vault-main")
+        setattr(to_vault, "completer", _complete_vault)
+    setattr(vault, "completer", _complete_vault)
+    import argcomplete                    # only the CLI needs it; library callers do not install it
+    argcomplete.autocomplete(ap)          # bash completion: answers and exits only when bash asks
     a = ap.parse_args(argv)
     try:
         if a.cmd == "create-vault":
@@ -1928,7 +1939,10 @@ def main(argv: list[str] | None = None) -> int:
             if not _tty():
                 raise CredentialError("list-systems runs only in a terminal: it needs the master passphrase")
             for name in store.list_systems():
-                print(name)
+                if a.details:
+                    _print_system(store.get_system(name))
+                else:
+                    print(name)
         elif a.cmd == "edit":
             for path in store.edit(a.systems):
                 print(path)

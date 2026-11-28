@@ -161,7 +161,7 @@ clone, use a separate vault, e.g. `vaults/vault-<project>`.
 | `delete-keyring-secret NAME ...` | nothing | Deletes these key passphrases from the providers, and the key files of this clone that they open. |
 | `delete-all-keyring-secrets` | nothing | Deletes each key passphrase of this tool from the providers, and the key files of this clone that they open. |
 | `push-enrol` | TTY, no vault option | Commits and pushes the new recipient files of each vault, and the submodule pointers above them. See the [README](../README.md#push). |
-| `list-systems` | passphrase (TTY) | Prints the names of all systems. |
+| `list-systems` | passphrase (TTY) | Prints the names of all systems. With `--details`, prints each system as `get-system` does. |
 | `edit SYSTEM ...`, `sync` | clone key | See the [README](../README.md#edit). |
 | `set-system`, `delete-system`, `rename-system`, `rename-secret` | clone key | Change one system. |
 | `get-system NAME` | clone key | Prints the url, the secret names and the authority info. No values, no log line. |

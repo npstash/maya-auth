@@ -342,6 +342,9 @@ def test_list_systems_needs_a_terminal_and_the_passphrase(home: Path, monkeypatc
     monkeypatch.setattr(cs, "_tty", lambda: True)
     assert cs.main(["--vault-home", str(home), "list-systems"]) == 0 and asked == ["Master passphrase: "]
     assert capsys.readouterr().out == "a\nb\n"                 # only the names
+    assert cs.main(["--vault-home", str(home), "list-systems", "--details"]) == 0
+    assert capsys.readouterr().out == ("a\n  url:            https://g\n  secrets:        token\n  authority info: scope line\n"
+                                       "b\n  url:            https://g\n  secrets:        token\n  authority info: scope line\n")
 
 
 def test_get_system_by_entry_id_or_encrypted_name_needs_the_passphrase(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
