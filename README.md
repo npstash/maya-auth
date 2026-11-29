@@ -107,18 +107,18 @@ opens the vault there.
 
 ```bash
 run.sh create-vault                      # new vault; asks for a new passphrase
-run.sh enrol [NAME]                      # key pair for this clone; see "Enrolment"
+run.sh enrol [NAME] [--provider P]       # key pair for this clone; P: auto, keyring, systemd-creds, none
 run.sh approve-enrol NAME                # in a trusted clone: approve a request
 run.sh refresh-inf [NAME]                # write the .inf of this clone again; see docs/clone-keys.md
 run.sh recipients                        # each recipient: state, this clone, facts of its .inf
 run.sh unenrol [NAME]                    # delete the recipient files; see "Unenrolment"
-run.sh delete-private-clone-key [NAME]   # after the push of unenrol
+run.sh delete-private-clone-key [NAME]   # after the push of unenrol; the provider entry stays
 run.sh unenrol-and-rotate-master-key NAME  # unenrol, new master key; needs the passphrase
 run.sh rotate-master-key                 # new master key, same passphrase; needs the passphrase
 run.sh change-passphrase                 # new passphrase, same keys; needs the old passphrase
 run.sh list-keyring-secrets              # key passphrases of this tool in the OS keyring
-run.sh delete-keyring-secret NAME ...    # delete them, and the key files they open
-run.sh delete-all-keyring-secrets        # delete all of them, and the key files they open
+run.sh delete-keyring-secret NAME ...    # delete them, and the key files they open here
+run.sh delete-all-keyring-secrets        # delete all of them, and the key files they open here
 run.sh push-enrol                        # commit and push new recipient files; see "Push"
 run.sh list-systems                      # the names of all systems; only in a terminal, needs the passphrase
 run.sh list-systems --details            # each system as get-system shows it; no values
@@ -136,6 +136,9 @@ run.sh move-system SYSTEM --to-vault NAME    # copy, then delete in this vault
 run.sh --vault-home DIR ...
 run.sh --vault NAME ...
 ```
+
+`delete-keyring-secret` and `delete-all-keyring-secrets` also stop the key files of the same
+recipients in other vault clones: one provider entry serves each vault.
 
 `push-enrol` needs no vault option. `NAME` of `unenrol` and `delete-private-clone-key` is optional. Without it, the command uses
 the recipient of this clone: the one `clone.<name>.key` in the vault home.
@@ -170,8 +173,14 @@ Each clone gets its own key pair. Do not copy keys between clones.
   goes into the keyring. Then it asks for the passphrase. With the passphrase, the clone is
   enrolled at once. With an empty answer, the result is a request.
 - **Without a terminal** (agent, cloud): `run.sh enrol` uses the keyring if there is one, and
-  writes a request. With no name, it generates one: `auto-<computer>-<user>-<repo>-<yyyymmdd>[-<N>]`.
+  writes a request. With no name, it generates one: `auto-<computer>-<user>-<yyyymmdd>[-<N>]`.
   See [docs/clone-keys.md](docs/clone-keys.md#generated-names).
+- **Provider:** `--provider` selects the store of the key passphrase: `auto` (default, as above),
+  `keyring`, `systemd-creds` (needs root) or `none` (a plain key file). With a value other than
+  `auto`, `enrol` does not ask for the provider.
+- **One entry for each recipient name:** the provider entry has the recipient name, and no part
+  of the vault. If the entry exists, `enrol` uses its key passphrase. It never replaces an entry.
+  See [docs/clone-keys.md](docs/clone-keys.md#provider-entries).
 - **Output:** `enrol` prints the name, the fingerprint and a `key` line. The `key` line tells
   if the keyring was used: `encrypted, key passphrase in <provider>`, or
   `plain, not encrypted: no keyring was used`.
@@ -209,8 +218,9 @@ does not change the master key. It works for an approved recipient and for a req
 
 1. `run.sh unenrol`: the recipient of this clone. `run.sh unenrol NAME`: any recipient.
 2. Commit and push the vault home.
-3. `run.sh delete-private-clone-key`: it deletes `clone.<name>.key` and its key passphrase.
-   It refuses while the recipient files are in the vault home or in its upstream branch.
+3. `run.sh delete-private-clone-key`: it deletes `clone.<name>.key`. The provider entry stays,
+   because it can open key files in other vaults. It refuses while the recipient files are in
+   the vault home or in its upstream branch.
 
 If the push fails, restore the files with `git restore recipients/`. The private key still opens
 the vault.

@@ -185,3 +185,12 @@
 - 20261126-02 Nestor 3a8a504e75f1 A Store can select one recipient by name and can turn off the access log
 - 20261126-03 Nestor 3a8a504e75f1 secrets_proxy gets a vaultkeeper provider that reads credentials through a Unix socket
 - 20261128-01 Nestor 7eb600c370dc list-systems --details prints each system as get-system does: the name, the url, the secret names and the authority info
+- 20261129-01 Nestor ca0b132e94ea The provider line of a key file is credstore-provider: <provider> without an argument, for each provider
+- 20261129-02 Nestor ca0b132e94ea The name of a provider entry comes only from the recipient name; the systemd-creds credential is credstore.<recipient> in /etc/credstore.encrypted/credstore.<recipient>.cred
+- 20261129-03 Nestor ca0b132e94ea One provider entry for each recipient name: a later enrolment with the same recipient name reuses the stored key passphrase and never replaces the entry
+- 20261129-04 Nestor ca0b132e94ea Generated recipient names have the form auto-<computer>-<user>-<yyyymmdd>[-N], without the repository part
+- 20261129-05 Nestor ca0b132e94ea Deleting a key file keeps the provider entry; only delete-keyring-secret and delete-all-keyring-secrets delete an entry
+- 20261129-06 Nestor ca0b132e94ea enrol takes --provider auto, keyring, systemd-creds or none; auto is the default
+- 20261129-07 Opus-5.5 ca0b132e94ea The systemd-creds provider still reads an old provider line with a credential name
+- 20261129-08 Opus-5.5 ca0b132e94ea enrol with an explicit provider stops if the provider cannot store a key passphrase: keyring not available, or systemd-creds without root
+- 20261129-09 Opus-5.5 ca0b132e94ea The CLI works without argcomplete; then it has no bash completion

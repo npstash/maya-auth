@@ -42,9 +42,10 @@ Each clone opens the vault with its own key pair. Do not copy the master key to 
 
 - The private key is always a file on the disk. A provider holds only the key passphrase.
 - A plain key file is a PKCS#8 PEM. It has no other lines.
-- An encrypted key file is an encrypted PKCS#8 PEM. Its first line is `credstore-provider: <provider>`,
-  or `credstore-provider: <provider> <argument>`.
-  The tool removes this line before it reads the key.
+- An encrypted key file is an encrypted PKCS#8 PEM. Its first line is `credstore-provider: <provider>`.
+  The line has no argument. The tool removes this line before it reads the key.
+- An old key file of `systemd-creds` can have the line `credstore-provider: systemd-creds <credential>`.
+  The tool still reads it. The tool does not write it.
 - A key passphrase is 256 random bits, in base64.
 - The tool sets mode 600 on each key file.
 - In WSL, a `/mnt/<drive>` mount without the drvfs option `metadata` ignores the mode. Then the
@@ -67,16 +68,17 @@ Each clone opens the vault with its own key pair. Do not copy the master key to 
 
 ### Generated names
 
-Form: `auto-<computer>-<user>-<repo>-<yyyymmdd>[-<N>]`, e.g. `auto-razer18-nestor-personal_worksp-20261027`.
+Form: `auto-<computer>-<user>-<yyyymmdd>[-<N>]`, e.g. `auto-razer18-nestor-20261027`.
 
-- `<computer>`, `<user>` and `<repo>` are the identification fields. They come from the clone
-  information. `<repo>` is the last part of the repository URL, without `.git`.
+- `<computer>` and `<user>` are the identification fields. They come from the clone
+  information. The name has no part of the vault or of the repository. Thus the enrolments
+  of one day in different vaults get the same name and use the same provider entry.
 - Each field is in lowercase and keeps only `a-z`, `0-9`, `.` and `_`. Skip an empty field.
 - The identification fields and the `-` between them have a maximum of `ID_LIMIT` (30)
   characters. `auto-`, the date and `-<N>` do not count.
 - If they are too long, cut the longest fields first. Short fields stay complete.
 - `<yyyymmdd>` is the UTC date.
-- If the name has a `.pub` or a key file in the vault home, add `-2`, then `-3` and so on.
+- If the name has a `.pub` or a key file in this vault home, add `-2`, then `-3` and so on.
 
 ## Clone information
 
@@ -150,16 +152,16 @@ clone, use a separate vault, e.g. `vaults/vault-<project>`.
 | Command | Needs | Effect |
 | --- | --- | --- |
 | `create-vault` | new passphrase (TTY, typed twice) | Makes a new master key, `master.enc.key` and vault. |
-| `enrol [NAME]` | passphrase (TTY), optional | Makes a key pair for this clone. See "Enrolment". |
+| `enrol [NAME] [--provider P]` | passphrase (TTY), optional | Makes a key pair for this clone. `P` is `auto` (default), `keyring`, `systemd-creds` (needs root) or `none`. See "Enrolment". |
 | `approve-enrol NAME` | clone key | Writes the wrapped master key for `recipients/NAME.pub`. Prints the fingerprint: `SHA256:` and the base64 SHA-256 of the DER public key. |
 | `unenrol [NAME]` | nothing | Deletes the files of `NAME` in `recipients/`. Without `NAME`: the recipient of this clone. See "Unenrolment". |
-| `delete-private-clone-key [NAME]` | nothing | Deletes `clone.NAME.key` and its key passphrase. Without `NAME`: the one key file of this clone. |
+| `delete-private-clone-key [NAME]` | nothing | Deletes `clone.NAME.key`. The provider entry stays. Without `NAME`: the one key file of this clone. |
 | `rotate-master-key` | clone key or passphrase to open; passphrase (TTY) to write | Makes a new master key. Wraps it for each approved recipient and with the passphrase. |
 | `unenrol-and-rotate-master-key NAME` | as `rotate-master-key` | Deletes the files of `NAME` in `recipients/`, then rotates the master key. |
 | `change-passphrase` | old passphrase (TTY); new passphrase (TTY, typed twice) | Encrypts `master.enc.key` and `admin.enc.key` with the new passphrase. |
 | `list-keyring-secrets` | nothing | Lists the key passphrases of this tool in each available provider: provider and name. |
-| `delete-keyring-secret NAME ...` | nothing | Deletes these key passphrases from the providers, and the key files of this clone that they open. |
-| `delete-all-keyring-secrets` | nothing | Deletes each key passphrase of this tool from the providers, and the key files of this clone that they open. |
+| `delete-keyring-secret NAME ...` | nothing | Deletes these key passphrases from the providers, and the key files of this clone that they open. The key files of the same recipients in other vault clones also stop opening. |
+| `delete-all-keyring-secrets` | nothing | Deletes each key passphrase of this tool from the providers, and the key files of this clone that they open. The key files of the same recipients in other vault clones also stop opening. |
 | `push-enrol` | TTY, no vault option | Commits and pushes the new recipient files of each vault, and the submodule pointers above them. See the [README](../README.md#push). |
 | `list-systems` | passphrase (TTY) | Prints the names of all systems. With `--details`, prints each system as `get-system` does. |
 | `edit SYSTEM ...`, `sync` | clone key | See the [README](../README.md#edit). |
@@ -187,11 +189,16 @@ clone, use a separate vault, e.g. `vaults/vault-<project>`.
 
 1. `enrol` lists the entries of this tool in each available provider.
 2. For each entry, it asks if the entry is to be deleted. It deletes each entry that the user
-   selects, and the matching key file of this clone. That key file cannot open any more.
+   selects, and the matching key file of this clone. That key file cannot open any more. The key
+   files of the same recipient in other vault clones also stop opening.
 3. It makes the key pair and writes `recipients/<name>.pub` and `recipients/<name>.inf`.
-4. If a provider is available, it asks if the key passphrase goes into it.
-   - Yes: it writes an encrypted key file and the provider entry.
+4. With `--provider auto`: if an automatic provider is available, it asks if the key passphrase
+   goes into it.
+   - Yes: it writes an encrypted key file. See "Provider entries".
    - No: it writes a plain key file.
+
+   With another `--provider`, it does not ask. It uses that provider, or writes a plain key
+   file for `none`.
 5. If the vault opens in this clone, it writes `recipients/<name>.master.enc`
    (self-enrolment). It tries the clone keys first, then asks for the passphrase. If the user
    gives no passphrase, the result is a request.
@@ -202,11 +209,22 @@ If `clone.<name>.key` exists in the vault home, `enrol` uses it and makes no new
 ### Without a TTY
 
 1. `enrol` makes the key pair and writes `recipients/<name>.pub` and `recipients/<name>.inf`.
-2. It uses the first available provider: encrypted key file and provider entry. If no provider
-   is available, it writes a plain key file.
+2. With `--provider auto`, it uses the first available automatic provider: encrypted key file
+   and provider entry. If no provider is available, it writes a plain key file. With another
+   `--provider`, it uses that provider, or writes a plain key file for `none`.
 3. If a clone key opens the vault, it writes `recipients/<name>.master.enc`. Else the result
    is a request.
 4. It prints the name and the fingerprint.
+
+### Provider entries
+
+- A provider entry has the recipient name as its name. The name has no part of the vault.
+- One entry serves the key files of the recipient in each vault.
+- If the entry of the recipient exists, `enrol` uses its key passphrase for the new key file.
+  `enrol` never replaces an entry.
+- If there is no entry, `enrol` makes a new key passphrase and stores it in the provider.
+- `--provider keyring` stops if the keyring is not available. `--provider systemd-creds` stops
+  if the user is not root.
 
 ### Approval of a request
 
@@ -226,9 +244,13 @@ recipient. A clone that can push to the vault home can also delete the files wit
    approved recipient and for a request. Without `NAME`, it uses the recipient of the one
    `clone.<name>.key` in the vault home. If there are more key files, give the name.
 2. Commit and push the vault home. Git uses its own credentials, not the vault.
-3. `delete-private-clone-key [NAME]` deletes `clone.<name>.key` and its key passphrase in the
-   provider. It refuses while `recipients/<name>.pub` or `.master.enc` exists in the vault home,
-   or in the upstream branch of the vault home.
+3. `delete-private-clone-key [NAME]` deletes `clone.<name>.key`. It does not delete the
+   provider entry, because the entry can open key files in other vaults. It refuses while
+   `recipients/<name>.pub` or `.master.enc` exists in the vault home, or in the upstream branch
+   of the vault home.
+
+- `unenrol` and `unenrol-and-rotate-master-key` do not delete a provider entry. To delete an
+  entry, use `delete-keyring-secret NAME`.
 
 - If the push fails, restore the files with `git restore recipients/`. The private key still
   opens the vault.
@@ -242,14 +264,16 @@ A provider stores key passphrases by recipient name. Each provider has these ope
 | Operation | Effect |
 | --- | --- |
 | available | Tells if the provider can be used on this machine now. |
-| get NAME | Gives the key passphrase of `NAME`, or nothing. |
-| set NAME VALUE | Stores the key passphrase of `NAME`. |
+| can write | Tells if `enrol` can store a key passphrase in the provider now. |
+| get NAME | Gives the key passphrase of `NAME` to open a key file, or nothing. |
+| stored passphrase NAME | Gives the stored key passphrase of `NAME` for a new key file, or nothing. |
+| set NAME VALUE | Stores the key passphrase of `NAME`. Only `enrol` calls it, and only if there is no entry. |
 | delete NAME | Deletes the key passphrase of `NAME`. |
 | list | Gives all names of this tool. |
 
 - The tool tries providers in a fixed sequence: `keyring`, then `systemd-creds`.
 - A key file names its provider. Thus the tool asks only that provider for that key.
-- The provider line can give an argument after the provider name. Only `systemd-creds` uses one.
+- The provider line has no argument. The name of the entry comes only from the recipient name.
 - `enrol` without a provider uses only an automatic provider. `systemd-creds` is not automatic.
 - Later providers can be network services. A new provider is a new implementation of the
   operations. Nothing else changes.
@@ -278,13 +302,20 @@ A provider stores key passphrases by recipient name. Each provider has these ope
 
 A system service, e.g. `vaultkeeper` of the project `gustaw_vaultkeeper`, uses this provider.
 
-- Provider line: `credstore-provider: systemd-creds <credential name>`.
-- get: read the file `$CREDENTIALS_DIRECTORY/<credential name>`. systemd decrypts it for the unit
-  with `LoadCredentialEncrypted=`.
+- Provider line: `credstore-provider: systemd-creds`.
+- Credential of the recipient `<name>`: `credstore.<name>`. File:
+  `/etc/credstore.encrypted/credstore.<name>.cred`.
+- get: read the file `$CREDENTIALS_DIRECTORY/credstore.<name>`. systemd decrypts it for the unit
+  with `LoadCredentialEncrypted=credstore.<name>:/etc/credstore.encrypted/credstore.<name>.cred`.
+  For an old provider line with a credential, read `$CREDENTIALS_DIRECTORY/<credential>`.
 - Available: `$CREDENTIALS_DIRECTORY` is a folder, thus only in a unit with credentials.
-- set: encrypt the key passphrase with `systemd-creds encrypt --with-key=host+tpm2 --tpm2-pcrs=`
-  into `/etc/credstore.encrypted/<credential name>.cred`, mode `0600`. Only root can do this.
-  The provider does not replace a file that exists.
+- Can write: only as root.
+- stored passphrase: if the `.cred` file exists, run
+  `systemd-creds decrypt --name=credstore.<name> <file> -` as root. The tool captures the output.
+  It never prints or logs it.
+- set: encrypt the key passphrase with
+  `systemd-creds encrypt --with-key=host+tpm2 --tpm2-pcrs= --name=credstore.<name> - <file>`,
+  mode `0600`. The provider does not replace a file that exists.
 - delete: not possible. As root, delete the `.cred` file.
 - list: no entries.
 

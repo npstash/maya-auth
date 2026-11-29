@@ -70,7 +70,7 @@ IGNORED = ("clone.*.key", LOG, EDIT)  # the vault home must ignore these; see _e
 KEY_BITS = 3072
 PROVIDER_LINE = "credstore-provider:"  # first line of a key file that a provider unlocks
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-ID_LIMIT = 30                         # generated names: computer-user-repo, without auto- and the date
+ID_LIMIT = 30                         # generated names: computer-user, without auto- and the date
 FORMAT = 2                            # the format of vault.json
 ID_HEX = 32                           # hex digits of an entry ID (128 bits)
 NAME_BYTES = 256                      # RSA-OAEP with SHA-256 and a 3072-bit key takes 318 bytes at most
@@ -269,10 +269,6 @@ def _clone_info(home: Path) -> dict[str, str]:
     return {k: v for k, v in info.items() if v}
 
 
-def _repo_name(url: str) -> str:
-    return re.sub(r"\.git$", "", re.split(r"[/:]", url.rstrip("/"))[-1]) if url else ""
-
-
 def _fit(fields: list[str], limit: int) -> list[str]:
     """Cut the longest fields first, so that the fields and the '-' between them fit in limit."""
     budget = limit - (len(fields) - 1)
@@ -283,11 +279,12 @@ def _fit(fields: list[str], limit: int) -> list[str]:
 
 
 def _auto_name(info: dict[str, str], taken: Callable[[str], bool]) -> str:
-    """auto-<computer>-<user>-<repo>-<yyyymmdd>[-N], for a clone that enrols with no user input.
+    """auto-<computer>-<user>-<yyyymmdd>[-N], for a clone that enrols with no user input.
 
-    Only the identification fields count for ID_LIMIT. taken(name) tells a used name."""
-    fields = [re.sub(r"[^a-z0-9._]", "", v.lower())
-              for v in (info.get("computer", ""), info.get("user", ""), _repo_name(info.get("repository", "")))]
+    The name has no part of the vault or the repository: one provider entry serves the key files
+    of this recipient in each vault. Only the identification fields count for ID_LIMIT.
+    taken(name) tells a name that is used in this vault."""
+    fields = [re.sub(r"[^a-z0-9._]", "", v.lower()) for v in (info.get("computer", ""), info.get("user", ""))]
     base = "-".join(["auto", *_fit([f for f in fields if f], ID_LIMIT), f"{datetime.now(timezone.utc):%Y%m%d}"])
     name, n = base, 1
     while taken(name):
@@ -458,7 +455,11 @@ def fingerprint(public_pem: bytes) -> str:
 # -- providers of key passphrases ------------------------------------------------------
 
 class Provider:
-    """A store of key passphrases by recipient name. A network service can be one later."""
+    """A store of key passphrases by recipient name. A network service can be one later.
+
+    The name of an entry comes only from the recipient name. One entry serves the key files of
+    the recipient in each vault: a new key file reuses the stored key passphrase.
+    """
 
     name = ""
     automatic = True   # enrol "auto" and the enrol prompt can select this provider
@@ -466,14 +467,22 @@ class Provider:
     def available(self) -> bool:
         raise NotImplementedError
 
+    def can_write(self) -> bool:
+        """Tells if enrol can store a key passphrase in this provider now."""
+        return self.available()
+
     def line(self) -> str:
-        """The text after PROVIDER_LINE in a key file that this provider writes."""
+        """The text after PROVIDER_LINE in a key file that this provider writes: the provider name only."""
         return self.name
 
     def key_passphrase(self, recipient: str, argument: str) -> str | None:
         """The key passphrase of a key file. `argument` is the text after the provider name in its first line."""
         if argument:
             raise CredentialError(f"provider {self.name!r} takes no argument in the provider line")
+        return self.get(recipient)
+
+    def stored_passphrase(self, recipient: str) -> str | None:
+        """The stored key passphrase of `recipient`, for a new key file; None if there is no entry."""
         return self.get(recipient)
 
     def get(self, name: str) -> str | None:
@@ -575,25 +584,34 @@ class KeyringProvider(Provider):
 class SystemdCredsProvider(Provider):
     """Key passphrases that systemd decrypts for a service unit (LoadCredentialEncrypted=).
 
-    The first line of the key file names the credential: `credstore-provider: systemd-creds <credential>`.
-    get() reads the file <credential> in the folder $CREDENTIALS_DIRECTORY of the unit.
-    set() encrypts the value with `systemd-creds encrypt` into ENCRYPTED/<credential>.cred:
-    the key of the host and the TPM, without a PCR binding. Only root can do this.
-    Thus the provider is never automatic.
+    The provider line is `credstore-provider: systemd-creds`. The credential of the recipient
+    <name> is `credstore.<name>`. get() reads the file credstore.<name> in the folder
+    $CREDENTIALS_DIRECTORY of the unit. set() encrypts the value with `systemd-creds encrypt`
+    into ENCRYPTED/credstore.<name>.cred: the key of the host and the TPM, without a PCR binding.
+    stored_passphrase() decrypts that file with `systemd-creds decrypt`. Only root can write and
+    decrypt the file. Thus the provider is never automatic.
     """
 
     name = "systemd-creds"
     automatic = False
     ENCRYPTED = Path("/etc/credstore.encrypted")
     WITH_KEY = "host+tpm2"
+    PREFIX = "credstore."
 
-    def __init__(self, credential: str | None = None, environ: Mapping[str, str] | None = None,
-                 encrypted: Path | None = None,
-                 run: Callable[[list[str], bytes], int] | None = None) -> None:
-        self.credential = _check_name(credential, "credential") if credential is not None else None
+    def __init__(self, environ: Mapping[str, str] | None = None, encrypted: Path | None = None,
+                 run: Callable[[list[str], bytes], tuple[int, bytes]] | None = None) -> None:
         self._environ = environ
         self._encrypted = encrypted
         self._run = run or _run_with_input
+
+    @classmethod
+    def credential(cls, recipient: str) -> str:
+        """The name of the systemd credential of `recipient`."""
+        return cls.PREFIX + _check_name(recipient, "recipient")
+
+    def encrypted_file(self, recipient: str) -> Path:
+        """ENCRYPTED/credstore.<recipient>.cred."""
+        return (self._encrypted or self.ENCRYPTED) / f"{self.credential(recipient)}.cred"
 
     def _folder(self) -> Path | None:
         """$CREDENTIALS_DIRECTORY. Read at each call: PROVIDERS is made at the import."""
@@ -605,40 +623,60 @@ class SystemdCredsProvider(Provider):
         folder = self._folder()
         return folder is not None and folder.is_dir()
 
-    def line(self) -> str:
-        if self.credential is None:
-            raise CredentialError("the systemd-creds provider needs a credential name to write a key file")
-        return f"{self.name} {self.credential}"
+    def can_write(self) -> bool:
+        """Only root can run systemd-creds encrypt and decrypt with the key of the host."""
+        if sys.platform == "win32":
+            return False
+        from os import geteuid
+        return geteuid() == 0
 
     def key_passphrase(self, recipient: str, argument: str) -> str | None:
-        if not argument:
-            raise CredentialError("the provider line of systemd-creds must name the credential")
-        return self.get(argument)
+        """The credential credstore.<recipient>. An old key file names its credential in `argument`."""
+        return self._read(_check_name(argument, "credential") if argument else self.credential(recipient))
 
     def get(self, name: str) -> str | None:
-        """The credential `name` of the unit, without the line break at the end, or None."""
+        return self._read(self.credential(name))
+
+    def _read(self, credential: str) -> str | None:
+        """The credential of the unit, without the line break at the end, or None."""
         folder = self._folder()
         if folder is None:
             return None
         try:
-            value = (folder / _check_name(name, "credential")).read_text(encoding="utf-8")
+            value = (folder / credential).read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
         except (OSError, UnicodeDecodeError) as exc:
-            raise CredentialError(f"the credential {name!r} cannot be read") from exc
+            raise CredentialError(f"the credential {credential!r} cannot be read") from exc
         return value.rstrip("\r\n") or None
 
+    def stored_passphrase(self, recipient: str) -> str | None:
+        """The value of ENCRYPTED/credstore.<recipient>.cred, decrypted as root; None if the file does not exist.
+
+        The output of systemd-creds is captured. It is never printed or logged."""
+        target = self.encrypted_file(recipient)
+        if not target.exists():
+            return None
+        code, out = self._run(["systemd-creds", "decrypt", f"--name={self.credential(recipient)}",
+                               str(target), "-"], b"")
+        if code != 0:
+            raise CredentialError(f"systemd-creds decrypt of {target} failed with exit code {code}")
+        try:
+            value = out.decode("utf-8").rstrip("\r\n")
+        except UnicodeDecodeError:
+            raise CredentialError(f"{target} holds no key passphrase") from None
+        if not value:
+            raise CredentialError(f"{target} holds no key passphrase")
+        return value
+
     def set(self, name: str, value: str) -> None:
-        """Encrypt `value` into ENCRYPTED/<credential>.cred. `name` is the recipient: it is not used."""
-        if self.credential is None:
-            raise CredentialError("the systemd-creds provider needs a credential name to store a key passphrase")
-        folder = self._encrypted or self.ENCRYPTED
-        target = folder / f"{self.credential}.cred"
+        """Encrypt `value` into ENCRYPTED/credstore.<name>.cred. Never replace a file that exists."""
+        target = self.encrypted_file(name)
         if target.exists():
             raise CredentialError(f"{target} exists already: delete it first")
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        code = self._run(["systemd-creds", "encrypt", f"--with-key={self.WITH_KEY}", "--tpm2-pcrs=",
-                          f"--name={self.credential}", "-", str(target)], value.encode())
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        code, _ = self._run(["systemd-creds", "encrypt", f"--with-key={self.WITH_KEY}", "--tpm2-pcrs=",
+                             f"--name={self.credential(name)}", "-", str(target)], value.encode())
         if code != 0:
             target.unlink(missing_ok=True)
             raise CredentialError(f"systemd-creds encrypt failed with exit code {code}")
@@ -646,19 +684,20 @@ class SystemdCredsProvider(Provider):
 
     def delete(self, name: str) -> None:
         raise CredentialError("the systemd-creds provider cannot delete a credential: "
-                              f"as root, delete {(self._encrypted or self.ENCRYPTED)}/<credential>.cred")
+                              f"as root, delete {self.encrypted_file(name)}")
 
     def list(self) -> list[str]:
         """No entries: the credentials of a unit are not key passphrases of this tool by name."""
         return []
 
 
-def _run_with_input(argv: list[str], data: bytes) -> int:
-    """Run `argv` with `data` on stdin. The output is not shown: it can hold no secret, but it is not needed."""
+def _run_with_input(argv: list[str], data: bytes) -> tuple[int, bytes]:
+    """Run `argv` with `data` on stdin. Give the exit code and stdout. Nothing is shown: stdout can hold a secret."""
     try:
-        return subprocess.run(argv, input=data, capture_output=True, timeout=60).returncode
+        done = subprocess.run(argv, input=data, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise CredentialError(f"{argv[0]} cannot run: {exc}") from exc
+    return done.returncode, done.stdout
 
 
 PROVIDERS: list[Provider] = [KeyringProvider(), SystemdCredsProvider()]   # tried in this sequence
@@ -675,6 +714,21 @@ def automatic_providers() -> list[Provider]:
 
 def _provider(name: str) -> Provider | None:
     return next((p for p in PROVIDERS if p.name == name), None)
+
+
+def _select_provider(provider: Provider | str | None) -> Provider | None:
+    """The provider of a new key file: "auto", a provider name, a Provider, or None for a plain key file."""
+    if provider is None or isinstance(provider, Provider):
+        return provider
+    if provider == "auto":
+        return next(iter(automatic_providers()), None)
+    found = _provider(provider)
+    if found is None:
+        raise CredentialError(f"unknown provider {provider!r}")
+    if not found.can_write():
+        raise CredentialError(f"provider {provider!r} cannot store a key passphrase here"
+                              + ("" if found.automatic else ": run enrol as root"))
+    return found
 
 
 # -- key files --------------------------------------------------------------------------
@@ -718,14 +772,18 @@ def _read_private(path: Path, name: str) -> tuple[rsa.RSAPrivateKey, str]:
 
 
 def _write_private(path: Path, name: str, private: rsa.RSAPrivateKey, provider: Provider | None) -> None:
-    """Mode 600. With a provider, encrypted with a new key passphrase that the provider keeps."""
+    """Mode 600. With a provider, encrypted with the key passphrase that the provider keeps for `name`.
+
+    An existing entry is reused and never replaced. Without an entry, a new key passphrase goes into the provider."""
     from cryptography.hazmat.primitives import serialization as s
     if provider is None:
         data = private.private_bytes(s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption())
     else:
-        value = b64encode(token_bytes(32)).decode()
         line = provider.line()
-        provider.set(name, value)
+        value = provider.stored_passphrase(name)
+        if not value:
+            value = b64encode(token_bytes(32)).decode()
+            provider.set(name, value)
         data = f"{PROVIDER_LINE} {line}\n".encode() + private.private_bytes(
             s.Encoding.PEM, s.PrivateFormat.PKCS8, s.BestAvailableEncryption(value.encode()))
     tmp = path.with_name(path.name + ".tmp")
@@ -1194,7 +1252,9 @@ class Store:
     def enrol(self, name: str | None = None, provider: Provider | str | None = "auto") -> tuple[str, str, bool]:
         """Make (or reuse) the key pair `name` of this clone for this vault.
 
-        provider: "auto" takes the first available provider; None writes a plain key file.
+        provider: "auto" takes the first available automatic provider; a provider name or a
+        Provider selects that provider; None writes a plain key file. A provider entry of `name`
+        that exists already gives the key passphrase: enrol never replaces it.
         If this vault opens here, the master key is wrapped for the new key at once
         (self-enrolment). Else the result is a request for approve-enrol in a trusted clone.
         Writes recipients/<name>.inf with the facts about this clone, for the approver.
@@ -1211,11 +1271,10 @@ class Store:
         if path.exists():
             private, _ = _read_private(path, name)
         else:
-            if provider == "auto":
-                provider = next(iter(automatic_providers()), None)
+            selected = _select_provider(provider)
             private = rsa.generate_private_key(public_exponent=65537, key_size=KEY_BITS)
             self.home.mkdir(parents=True, exist_ok=True)
-            _write_private(path, name, private, provider if isinstance(provider, Provider) else None)
+            _write_private(path, name, private, selected)
         public = _public_pem(private)
         if pub.exists() and pub.read_bytes() != public:
             raise CredentialError(f"{pub} holds another key than {path.name}")
@@ -1342,10 +1401,11 @@ class Store:
         return _git(self.home, "ls-tree", "--name-only", "@{u}", "--", *rel).split()
 
     def delete_private_clone_key(self, name: str | None = None) -> str:
-        """Delete the private key of `name` (default: this clone) and its key passphrase.
+        """Delete the private key of `name` (default: this clone). The provider entry stays.
 
-        Refused while the recipient files exist here or in the upstream branch: unenrol,
-        commit and push first. Returns the name.
+        One provider entry can open the key files of `name` in other vaults. Refused while the
+        recipient files exist here or in the upstream branch: unenrol, commit and push first.
+        Returns the name.
         """
         name = name or self._only([n for n, _ in self._key_files()], "private clone key")
         path = self.home / f"clone.{_check_name(name, 'recipient')}.key"
@@ -1356,11 +1416,9 @@ class Store:
         if left:
             raise CredentialError(f"{name!r} is still enrolled ({', '.join(left)}): "
                                   f"run unenrol, then commit and push the vault home first")
-        provider = _provider(_key_provider(path) or "")
-        if provider is not None and provider.available():
-            provider.delete(name)
+        method = _key_provider(path) or "plain"
         path.unlink()
-        self._access_log("delete-private-clone-key", name, method=provider.name if provider else "plain")
+        self._access_log("delete-private-clone-key", name, method=method)
         return name
 
     def unenrol_and_rotate_master_key(self, name: str) -> Path:
@@ -1396,13 +1454,17 @@ class Store:
         return removed
 
     def delete_keyring_secrets(self, names: list[str]) -> list[tuple[str, str]]:
-        """Delete the key passphrases `names`, and the key files they unlock here."""
+        """Delete the key passphrases `names`, and the key files they unlock here.
+
+        The key files of the same recipients in other vault clones also stop opening."""
         if not names:
             raise CredentialError("give one or more names")
         return self._delete_keyring_secrets(names)
 
     def delete_all_keyring_secrets(self) -> list[tuple[str, str]]:
-        """Delete each key passphrase of this tool, and the key files they unlock here."""
+        """Delete each key passphrase of this tool, and the key files they unlock here.
+
+        The key files of the same recipients in other vault clones also stop opening."""
         return self._delete_keyring_secrets(None)
 
 
@@ -1778,14 +1840,20 @@ def _push_enrol_cli() -> None:
         print(f"pushed {s.repo}")
 
 
-def _enrol_cli(store: Store, name: str | None) -> None:
-    provider: Provider | str | None = "auto"
+ENROL_PROVIDERS = ("auto", "keyring", "systemd-creds", "none")   # the values of enrol --provider
+
+
+def _enrol_cli(store: Store, name: str | None, choice: str = "auto") -> None:
+    """enrol --provider CHOICE: "auto" selects an automatic provider, "none" writes a plain key file."""
+    provider: Provider | str | None = None if choice == "none" else choice
     if _tty():
         for p, n in store.list_keyring_secrets():
-            if _yes(f"Delete the key passphrase of {n!r} in {p} (its key file stops working)?", False):
+            if _yes(f"Delete the key passphrase of {n!r} in {p} (the key files that it opens stop working, "
+                    "also in other vault clones)?", False):
                 store.delete_keyring_secrets([n])
-        found = automatic_providers()
-        provider = found[0] if found and _yes(f"Keep the key passphrase in {found[0].name}?", True) else None
+        if choice == "auto":
+            found = automatic_providers()
+            provider = found[0] if found and _yes(f"Keep the key passphrase in {found[0].name}?", True) else None
         store.prompt = "Master passphrase (empty: leave a request): "
     name, fp, approved = store.enrol(name, provider)
     print(f"recipient\t{name}\nfingerprint\t{fp}")
@@ -1826,6 +1894,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("create-vault", help="create a vault: master key, admin key, empty vault.json, git hook")
     p = sub.add_parser("enrol", help="make a key pair for this clone; self-enrol in a terminal, else leave a request")
     p.add_argument("name", nargs="?", help="recipient name (default: a generated one)")
+    p.add_argument("--provider", choices=ENROL_PROVIDERS, default="auto",
+                   help="where the key passphrase goes: auto (an automatic provider, else a plain key file), "
+                        "keyring, systemd-creds (needs root) or none (a plain key file)")
     p = sub.add_parser("refresh-inf", help="write recipients/<name>.inf of this clone again, with the current facts")
     p.add_argument("name", nargs="?", help="recipient name (default: this clone)")
     sub.add_parser("recipients", help="list the recipients: state, this clone, and the facts of their .inf files")
@@ -1834,16 +1905,19 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("unenrol", help="delete the recipient files of this clone, or of NAME; no rotation")
     p.add_argument("name", nargs="?", help="recipient name (default: this clone)")
     p = sub.add_parser("delete-private-clone-key", help="delete the private key of this clone, or of NAME, "
-                                                        "after unenrol is pushed")
+                                                        "after unenrol is pushed; the provider entry stays")
     p.add_argument("name", nargs="?", help="recipient name (default: this clone)")
     p = sub.add_parser("unenrol-and-rotate-master-key", help="delete a recipient, then make a new master key")
     p.add_argument("name")
     sub.add_parser("rotate-master-key", help="new master key, same passphrase")
     sub.add_parser("change-passphrase", help="encrypt master.enc.key with a new passphrase")
     sub.add_parser("list-keyring-secrets", help="key passphrases of this tool in the providers")
-    p = sub.add_parser("delete-keyring-secret", help="delete key passphrases, and the key files they open")
+    p = sub.add_parser("delete-keyring-secret", help="delete key passphrases, and the key files of this clone they open; "
+                                                     "key files of other vault clones with the same recipient also stop opening")
     p.add_argument("names", nargs="+", metavar="NAME", help="recipient name")
-    sub.add_parser("delete-all-keyring-secrets", help="delete each key passphrase, and the key files they open")
+    sub.add_parser("delete-all-keyring-secrets", help="delete each key passphrase, and the key files of this clone they "
+                                                      "open; key files of other vault clones with the same recipient "
+                                                      "also stop opening")
     sub.add_parser("push-enrol", help="commit and push the new recipient files of each vault, and the submodule "
                                       "pointers above them; only in a terminal")
     p = sub.add_parser("list-systems", help="print the names of all systems; only in a terminal, needs the passphrase")
@@ -1880,8 +1954,12 @@ def main(argv: list[str] | None = None) -> int:
         to_vault = to.add_argument("--to-vault", metavar="NAME", help="the folder name of the target vault, e.g. vault-main")
         setattr(to_vault, "completer", _complete_vault)
     setattr(vault, "completer", _complete_vault)
-    import argcomplete                    # only the CLI needs it; library callers do not install it
-    argcomplete.autocomplete(ap)          # bash completion: answers and exits only when bash asks
+    try:
+        import argcomplete                # only the CLI needs it; library callers do not install it
+    except ImportError:                   # e.g. a service that runs main() in-process: no completion
+        pass
+    else:
+        argcomplete.autocomplete(ap)      # bash completion: answers and exits only when bash asks
     a = ap.parse_args(argv)
     try:
         if a.cmd == "create-vault":
@@ -1897,7 +1975,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         store = Store(vault_home(a.vault, a.vault_home), interactive=_tty())
         if a.cmd == "enrol":
-            _enrol_cli(store, a.name)
+            _enrol_cli(store, a.name, a.provider)
         elif a.cmd == "refresh-inf":
             print(f"wrote {store.refresh_info(a.name)}; commit and push the vault home")
         elif a.cmd == "recipients":

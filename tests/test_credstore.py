@@ -652,9 +652,10 @@ def test_a_request_has_an_inf_file_that_approve_shows(home: Path, tmp_path: Path
 
 
 def test_generated_names_fit_and_do_not_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
-    info = {"computer": "DESKTOP-ABCDEFG12345", "user": "Nestor", "repository": "git@github.com:o/my_repo.git"}
+    info = {"computer": "DESKTOP-ABCDEFG12345-WORKSTATION", "user": "Nestor",
+            "repository": "git@github.com:o/my_repo.git"}
     name = cs._auto_name(info, lambda n: False)
-    assert re.fullmatch(r"auto-desktopabcdefg1-nestor-my_repo-\d{8}", name)
+    assert re.fullmatch(r"auto-desktopabcdefg12345work-nestor-\d{8}", name)   # no part of the repository
     assert len(name) - len("auto-") - len("-yyyymmdd") == cs.ID_LIMIT   # auto- and the date do not count
     assert cs._auto_name(info, lambda n: n in (name, name + "-2")) == name + "-3"
     assert re.fullmatch(r"auto-pc-\d{8}", cs._auto_name({"computer": "PC", "user": "?"}, lambda n: False))
@@ -676,7 +677,7 @@ def test_the_root_repository_is_the_top_superproject(tmp_path: Path) -> None:
     info = cs._clone_info(root / "vault-home")
     assert Path(info["clone_path"]).resolve() == root.resolve()
     assert info["repository"] == "https://github.com/o/root.git"
-    assert "-root-" in cs._auto_name(info, lambda n: False)
+    assert "root" not in cs._auto_name(info, lambda n: False)
 
 
 def test_a_recipient_name_of_another_clone_is_refused(home: Path, tmp_path: Path) -> None:
@@ -726,17 +727,23 @@ def test_a_provider_keeps_the_key_passphrase(home: Path, fake: FakeProvider) -> 
 
 
 class FakeSystemdCreds:
-    """systemd-creds: `encrypt` writes the value into the target; the unit gets it in its credentials folder."""
+    """systemd-creds: `encrypt` writes the value into the target, `decrypt` gives it back on stdout;
+    the unit gets it in its credentials folder."""
 
     def __init__(self, tmp_path: Path) -> None:
         self.encrypted = tmp_path / "credstore.encrypted"
         self.unit = tmp_path / "credentials"
         self.calls: list[list[str]] = []
 
-    def run(self, argv: list[str], data: bytes) -> int:
+    def run(self, argv: list[str], data: bytes) -> tuple[int, bytes]:
         self.calls.append(argv)
+        if argv[1] == "decrypt":
+            return 0, Path(argv[-2]).read_bytes() + b"\n"
         Path(argv[-1]).write_bytes(data)
-        return 0
+        return 0, b""
+
+    def writer(self) -> cs.SystemdCredsProvider:
+        return cs.SystemdCredsProvider(environ={}, encrypted=self.encrypted, run=self.run)
 
     def start_unit(self, credential: str) -> dict[str, str]:
         """LoadCredentialEncrypted=<credential>: the decrypted file in $CREDENTIALS_DIRECTORY."""
@@ -749,18 +756,17 @@ def test_systemd_creds_provider_writes_and_reads_the_key_passphrase(
         home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     put(home, SYS, token="t")
     creds = FakeSystemdCreds(tmp_path)
-    writer = cs.SystemdCredsProvider("vk-cred", environ={}, encrypted=creds.encrypted, run=creds.run)
-    name, _, approved = cs.Store(home, recipient="vk", access_log=False).enrol("vk", writer)
+    name, _, approved = cs.Store(home, recipient="vk", access_log=False).enrol("vk", creds.writer())
     assert (name, approved) == ("vk", False)                       # a request: the store opens no other key
     key = (home / "clone.vk.key").read_bytes()
-    assert key.startswith(b"credstore-provider: systemd-creds vk-cred\n-----BEGIN ENCRYPTED PRIVATE KEY-----")
-    assert creds.calls == [["systemd-creds", "encrypt", "--with-key=host+tpm2", "--tpm2-pcrs=", "--name=vk-cred",
-                            "-", str(creds.encrypted / "vk-cred.cred")]]
+    assert key.startswith(b"credstore-provider: systemd-creds\n-----BEGIN ENCRYPTED PRIVATE KEY-----")
+    assert creds.calls == [["systemd-creds", "encrypt", "--with-key=host+tpm2", "--tpm2-pcrs=",
+                            "--name=credstore.vk", "-", str(creds.encrypted / "credstore.vk.cred")]]
     if mode_works(tmp_path):
-        assert (creds.encrypted / "vk-cred.cred").stat().st_mode & 0o777 == 0o600
+        assert (creds.encrypted / "credstore.vk.cred").stat().st_mode & 0o777 == 0o600
     cs.Store(home, PW).approve_enrol("vk")
 
-    reader = cs.SystemdCredsProvider(environ=creds.start_unit("vk-cred"))
+    reader = cs.SystemdCredsProvider(environ=creds.start_unit("credstore.vk"))
     monkeypatch.setattr(cs, "PROVIDERS", [reader])
     assert reader.available() and not reader.automatic and reader.list() == []
     store = cs.Store(home, recipient="vk", access_log=False)
@@ -768,9 +774,50 @@ def test_systemd_creds_provider_writes_and_reads_the_key_passphrase(
     assert store.method == "clone-key:vk:systemd-creds"
 
 
+def test_systemd_creds_names_come_only_from_the_recipient(tmp_path: Path) -> None:
+    provider = cs.SystemdCredsProvider(environ={}, encrypted=tmp_path)
+    assert cs.SystemdCredsProvider.credential("vaultkeeper-nuc") == "credstore.vaultkeeper-nuc"
+    assert cs._check_name("credstore.vaultkeeper-nuc", "credential")      # "." is a valid name character
+    assert provider.encrypted_file("vaultkeeper-nuc") == tmp_path / "credstore.vaultkeeper-nuc.cred"
+    assert cs.SystemdCredsProvider().encrypted_file("x") == Path("/etc/credstore.encrypted/credstore.x.cred")
+    assert provider.line() == "systemd-creds"
+    with pytest.raises(cs.CredentialError, match="recipient name"):
+        provider.encrypted_file("../x")
+
+
+def test_a_second_vault_reuses_the_systemd_credential(home: Path, tmp_path: Path,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    other = tmp_path / "other-vault"
+    cs.Store(other, PW).create_vault()
+    put(home, SYS, token="t")
+    creds = FakeSystemdCreds(tmp_path)
+    cs.Store(home, recipient="vk").enrol("vk", creds.writer())
+    sealed = (creds.encrypted / "credstore.vk.cred").read_bytes()
+    cs.Store(other, recipient="vk").enrol("vk", creds.writer())
+    assert [c[1] for c in creds.calls] == ["encrypt", "decrypt"]          # no second encrypt
+    assert creds.calls[1] == ["systemd-creds", "decrypt", "--name=credstore.vk",
+                              str(creds.encrypted / "credstore.vk.cred"), "-"]
+    assert (creds.encrypted / "credstore.vk.cred").read_bytes() == sealed
+    for vault in (home, other):
+        cs.Store(vault, PW).approve_enrol("vk")
+    monkeypatch.setattr(cs, "PROVIDERS", [cs.SystemdCredsProvider(environ=creds.start_unit("credstore.vk"))])
+    assert dict(cs.Store(home, recipient="vk").get_credential(SYS).secrets()) == {"token": "t"}
+    cs.Store(other, recipient="vk").open()                              # one credential opens both key files
+
+
+def test_a_failed_systemd_creds_decrypt_writes_no_key(home: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "credstore.encrypted"
+    folder.mkdir()
+    (folder / "credstore.vk.cred").write_bytes(b"sealed")
+    writer = cs.SystemdCredsProvider(environ={}, encrypted=folder, run=lambda argv, data: (1, b""))
+    with pytest.raises(cs.CredentialError, match="decrypt .* exit code 1"):
+        cs.Store(home, recipient="vk").enrol("vk", writer)
+    assert not (home / "clone.vk.key").exists() and (folder / "credstore.vk.cred").read_bytes() == b"sealed"
+
+
 def test_systemd_creds_provider_outside_a_unit(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     creds = FakeSystemdCreds(tmp_path)
-    writer = cs.SystemdCredsProvider("vk-cred", environ={}, encrypted=creds.encrypted, run=creds.run)
+    writer = creds.writer()
     cs.Store(home, recipient="vk").enrol("vk", writer)
     cs.Store(home, PW).approve_enrol("vk")
     reader = cs.SystemdCredsProvider(environ={})
@@ -780,31 +827,32 @@ def test_systemd_creds_provider_outside_a_unit(home: Path, tmp_path: Path, monke
         cs.Store(home).get_credential(SYS)
     with pytest.raises(cs.CredentialError, match="exists already"):   # never overwrite a sealed passphrase
         writer.set("vk", "other")
-    with pytest.raises(cs.CredentialError, match="needs a credential name"):
-        cs.SystemdCredsProvider(environ={}).line()
 
 
-def test_systemd_creds_provider_needs_the_credential_in_the_line(home: Path, tmp_path: Path,
-                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+def test_systemd_creds_provider_reads_an_old_provider_line_with_a_credential(
+        home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    put(home, SYS, token="t")
     creds = FakeSystemdCreds(tmp_path)
-    writer = cs.SystemdCredsProvider("vk-cred", environ={}, encrypted=creds.encrypted, run=creds.run)
-    cs.Store(home, recipient="vk").enrol("vk", writer)
+    cs.Store(home, recipient="vk").enrol("vk", creds.writer())
     cs.Store(home, PW).approve_enrol("vk")
     key = home / "clone.vk.key"
-    key.write_bytes(key.read_bytes().replace(b"systemd-creds vk-cred", b"systemd-creds", 1))
-    monkeypatch.setattr(cs, "PROVIDERS", [cs.SystemdCredsProvider(environ=creds.start_unit("vk-cred"))])
-    with pytest.raises(cs.NoWayToOpen, match="must name the credential"):
+    key.write_bytes(key.read_bytes().replace(b"systemd-creds\n", b"systemd-creds old-cred\n", 1))
+    environ = creds.start_unit("credstore.vk")
+    (creds.unit / "old-cred").write_bytes((creds.unit / "credstore.vk").read_bytes())
+    (creds.unit / "credstore.vk").unlink()
+    monkeypatch.setattr(cs, "PROVIDERS", [cs.SystemdCredsProvider(environ=environ)])
+    assert dict(cs.Store(home).get_credential(SYS).secrets()) == {"token": "t"}
+    key.write_bytes(key.read_bytes().replace(b"systemd-creds old-cred", b"systemd-creds ../x", 1))
+    with pytest.raises(cs.NoWayToOpen, match="credential name"):
         cs.Store(home).get_credential(SYS)
-    with pytest.raises(cs.CredentialError, match="credential name"):
-        cs.SystemdCredsProvider("../x")
 
 
 def test_a_failed_systemd_creds_encrypt_writes_no_key(home: Path, tmp_path: Path) -> None:
     folder = tmp_path / "credstore.encrypted"
-    writer = cs.SystemdCredsProvider("vk-cred", environ={}, encrypted=folder, run=lambda argv, data: 1)
+    writer = cs.SystemdCredsProvider(environ={}, encrypted=folder, run=lambda argv, data: (1, b""))
     with pytest.raises(cs.CredentialError, match="exit code 1"):
         cs.Store(home, recipient="vk").enrol("vk", writer)
-    assert not (home / "clone.vk.key").exists() and not (folder / "vk-cred.cred").exists()
+    assert not (home / "clone.vk.key").exists() and not (folder / "credstore.vk.cred").exists()
 
 
 def test_the_keyring_provider_takes_no_argument(home: Path, fake: FakeProvider) -> None:
@@ -814,6 +862,83 @@ def test_the_keyring_provider_takes_no_argument(home: Path, fake: FakeProvider) 
     key.write_bytes(key.read_bytes().replace(b"credstore-provider: fake", b"credstore-provider: fake extra", 1))
     with pytest.raises(cs.NoWayToOpen, match="takes no argument"):
         cs.Store(home).get_credential(SYS)
+
+
+def test_a_second_vault_reuses_the_provider_entry(home: Path, tmp_path: Path, fake: FakeProvider) -> None:
+    other = tmp_path / "other-vault"
+    cs.Store(other, PW).create_vault()
+    put(home, SYS, token="t")
+    cs.Store(home, PW).enrol("kr")
+    first = fake.entries["kr"]
+    cs.Store(other, PW).enrol("kr")
+    assert fake.entries == {"kr": first}                       # reused, not replaced
+    assert (other / "clone.kr.key").read_bytes().startswith(b"credstore-provider: fake\n")
+    assert dict(cs.Store(home).get_credential(SYS).secrets()) == {"token": "t"}   # the first key still opens
+    cs.Store(other).open()
+
+
+def test_enrol_without_an_entry_stores_a_new_key_passphrase(home: Path, fake: FakeProvider) -> None:
+    cs.Store(home, PW).enrol("a")
+    cs.Store(home, PW).enrol("b")
+    assert sorted(fake.entries) == ["a", "b"] and fake.entries["a"] != fake.entries["b"]
+    assert len(base64.b64decode(fake.entries["a"])) == 32
+
+
+def test_the_keyring_provider_reuses_the_stored_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def get_password(service: str, user: str) -> str:
+        calls.append((service, user))
+        return "stored"
+    keyring = ModuleType("keyring")
+    setattr(keyring, "get_password", get_password)
+    monkeypatch.setitem(sys.modules, "keyring", keyring)
+    assert cs.KeyringProvider().stored_passphrase("kr") == "stored"
+    assert calls == [("credstore", "kr")]
+
+
+def test_enrol_provider_option(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                               capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(cs, "_tty", lambda: False)
+    creds = FakeSystemdCreds(tmp_path)
+    fake = FakeProvider()
+    fake.name = "keyring"
+    monkeypatch.setattr(cs, "PROVIDERS", [fake, creds.writer()])
+    monkeypatch.setattr(cs.SystemdCredsProvider, "can_write", lambda self: False)
+    assert cs.main(["--vault-home", str(home), "enrol", "vk", "--provider", "systemd-creds"]) == 1
+    assert "run enrol as root" in capsys.readouterr().err and not (home / "clone.vk.key").exists()
+    monkeypatch.setattr(cs.SystemdCredsProvider, "can_write", lambda self: True)
+    assert cs.main(["--vault-home", str(home), "enrol", "vk", "--provider", "systemd-creds"]) == 0
+    assert "key\tencrypted, key passphrase in systemd-creds" in capsys.readouterr().out
+    assert (home / "clone.vk.key").read_bytes().startswith(b"credstore-provider: systemd-creds\n")
+    assert (creds.encrypted / "credstore.vk.cred").is_file() and fake.entries == {}
+    assert cs.main(["--vault-home", str(home), "enrol", "pl", "--provider", "none"]) == 0
+    assert (home / "clone.pl.key").read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----")
+    assert cs.main(["--vault-home", str(home), "enrol", "kr", "--provider", "keyring"]) == 0
+    assert list(fake.entries) == ["kr"]
+    assert cs.main(["--vault-home", str(home), "enrol", "au"]) == 0          # auto: the automatic provider
+    assert sorted(fake.entries) == ["au", "kr"]
+    with pytest.raises(SystemExit):
+        cs.main(["--vault-home", str(home), "enrol", "x", "--provider", "other"])
+
+
+def test_enrol_provider_option_in_a_terminal_asks_no_provider_question(
+        home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cs, "_tty", lambda: True)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: "")
+    asked: list[str] = []
+
+    def answer(question: str) -> str:
+        asked.append(question)
+        return ""
+    monkeypatch.setattr("builtins.input", answer)
+    fake = FakeProvider()
+    monkeypatch.setattr(cs, "PROVIDERS", [fake])
+    assert cs.main(["--vault-home", str(home), "enrol", "pl", "--provider", "none"]) == 0
+    assert asked == [] and fake.entries == {}
+    assert cs.main(["--vault-home", str(home), "enrol", "kr"]) == 0
+    assert asked == ["Keep the key passphrase in fake? [Y/n] "]
+    assert list(fake.entries) == ["kr"]
 
 
 def test_enrol_auto_never_selects_systemd_creds(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -858,6 +983,7 @@ def test_list_and_delete_keyring_secrets(home: Path, fake: FakeProvider) -> None
     assert store.list_keyring_secrets() == [("fake", "one"), ("fake", "stale"), ("fake", "two")]
     assert store.delete_keyring_secrets(["one"]) == [("fake", "one")]
     assert not (home / "clone.one.key").exists()            # it cannot open any more
+    assert (home / "clone.two.key").exists()
     assert store.delete_all_keyring_secrets() == [("fake", "stale"), ("fake", "two")]
     assert fake.entries == {}
 
@@ -928,9 +1054,10 @@ def test_delete_private_clone_key_only_after_unenrol(home: Path, fake: FakeProvi
     with pytest.raises(cs.CredentialError, match="'c' is still enrolled .*c.pub, c.master.enc"):
         cs.Store(home).delete_private_clone_key()
     cs.Store(home).unenrol()
+    entry = fake.entries["c"]
     assert cs.Store(home).delete_private_clone_key() == "c"
-    assert not (home / "clone.c.key").exists() and fake.entries == {}
-    assert log_lines(home)[-1][1:4] == ["delete-private-clone-key", "main", '"c"']
+    assert not (home / "clone.c.key").exists() and fake.entries == {"c": entry}   # other vaults can use the entry
+    assert log_lines(home)[-1][1:6] == ["delete-private-clone-key", "main", '"c"', "", "fake"]
     with pytest.raises(cs.CredentialError, match="no private clone key"):
         cs.Store(home).delete_private_clone_key()
 
