@@ -194,3 +194,7 @@
 - 20261129-07 Opus-5.5 ca0b132e94ea The systemd-creds provider still reads an old provider line with a credential name
 - 20261129-08 Opus-5.5 ca0b132e94ea enrol with an explicit provider stops if the provider cannot store a key passphrase: keyring not available, or systemd-creds without root
 - 20261129-09 Opus-5.5 ca0b132e94ea The CLI works without argcomplete; then it has no bash completion
+- 20261202-01 Nestor d42994f58bba install-completion.sh installs the command auth and its bash completion in the user folders, with the path of the clone that it runs from; it changes no .bashrc
+- 20261202-02 Nestor d42994f58bba install-completion.sh replaces an existing auth only if the script wrote it
+- 20261202-03 Nestor d42994f58bba install-completion.sh only warns and prints the fix if argcomplete is missing or ~/.local/bin is not on the PATH; without argcomplete it installs auth without completion
+- 20261202-04 Opus-5.5 d42994f58bba install-completion.sh also replaces the files of the earlier manual installation; it applies the same check to the completion file

@@ -150,6 +150,21 @@ commit and push the two vault homes. `push-enrol` does this for `enrol` and `app
 
 The Python API has the same names, e.g. `Store.approve_enrol()` and `Store.unenrol()`.
 
+## Command auth
+
+`install-completion.sh` installs the command `auth` and its bash completion for the user:
+
+```bash
+./install-completion.sh                  # run it again if the folder of maya moves
+auth --vault vault-main get-system NAME
+```
+
+- It writes `~/.local/bin/auth` and `~/.local/share/bash-completion/completions/auth`. It does not change `~/.bashrc`.
+- `auth` runs the `run.sh` next to the script that installed it.
+- The script replaces only its own files and the files of the earlier manual installation.
+- If `argcomplete` or the PATH entry is missing, it prints a warning and the fix.
+- The completion needs the package `bash-completion`.
+
 ## Copy and move
 
 `copy-system` and `move-system` take the source vault from `--vault` or `--vault-home`. They take
