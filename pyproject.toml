@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69,<90"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maya-auth"
+version = "1.0.0"
+description = "The credential store: the library maya_auth"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+# The same pins as requirements.txt.
+dependencies = [
+    "cryptography>=42,<51",
+    "keyring>=25,<26",
+    "argcomplete>=3,<4",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+# Only the library. The command auth (maya_auth_cli) is not part of the wheel.
+include = ["maya_auth", "maya_auth.*"]
+
+[tool.setuptools.package-data]
+maya_auth = ["py.typed"]

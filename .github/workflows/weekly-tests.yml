@@ -1,0 +1,20 @@
+name: Weekly tests
+
+# Run the tests one time each week: the drift test compares the copy of setup.sh with maya-agent-kit.
+# tests.yml stays the same as in the other repositories.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: run.sh test
+        run: bash run.sh test

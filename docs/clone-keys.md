@@ -1,6 +1,6 @@
 # Clone keys — design
 
-Status: implemented in [credstore.py](../src/credstore.py). Decisions: [ADL.md](../ADL.md), entries from `20261019-01`.
+Status: implemented in the package [maya_auth.vault](../src/maya_auth/vault/). Decisions: [ADL.md](../ADL.md), entries from `20261019-01`.
 
 Each clone opens the vault with its own key pair. Do not copy the master key to a clone.
 
@@ -14,7 +14,7 @@ Each clone opens the vault with its own key pair. Do not copy the master key to 
 | passphrase | The secret that encrypts `master.enc.key`. |
 | key passphrase | A random secret that encrypts one `clone.<name>.key`. |
 | provider | A store for key passphrases, e.g. the OS keyring. |
-| vault home | The folder of the vault files, e.g. `vaults/vault-main`. |
+| vault home | The folder of the vault files, e.g. `vaults/vault-example`. |
 | TTY | An interactive terminal on stdin. |
 
 ## Files in the vault home
@@ -68,7 +68,7 @@ Each clone opens the vault with its own key pair. Do not copy the master key to 
 
 ### Generated names
 
-Form: `auto-<computer>-<user>-<yyyymmdd>[-<N>]`, e.g. `auto-razer18-nestor-20261027`.
+Form: `auto-<computer>-<user>-<yyyymmdd>[-<N>]`, e.g. `auto-host1-user1-20261027`.
 
 - `<computer>` and `<user>` are the identification fields. They come from the clone
   information. The name has no part of the vault or of the repository. Thus the enrolments
@@ -300,7 +300,7 @@ A provider stores key passphrases by recipient name. Each provider has these ope
 
 ### The systemd-creds provider
 
-A system service, e.g. `vaultkeeper` of the project `gustaw_vaultkeeper`, uses this provider.
+A system service, e.g. a credential daemon, uses this provider.
 
 - Provider line: `credstore-provider: systemd-creds`.
 - Credential of the recipient `<name>`: `credstore.<name>`. File:
@@ -365,7 +365,7 @@ time	event	vault	system	secrets	method	caller
 
 The tool finds the caller itself. The API has no caller parameter.
 
-- API: the file of the first stack frame outside `credstore`.
+- API: the file of the first stack frame outside the package `maya_auth`.
 - CLI on Linux: the script of the parent process, from `/proc`. If it is not a script, its executable.
 - CLI on Windows: no parent process. The file name of `sys.argv[0]`.
 

@@ -1,0 +1,13 @@
+# The runtime of the project
+.venv/
+
+# Generated and intermediate files
+.local_assets/
+
+# Python package build output
+build/
+dist/
+*.egg-info/
+
+# Atomic-write leftovers
+*.tmp

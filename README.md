@@ -1,11 +1,148 @@
-# tools/auth — credential vault
+# maya-auth — credential store and vault CLI
 
-Requirements: [request.md](request.md). Design of clone keys:
-[docs/clone-keys.md](docs/clone-keys.md). Code: [src/credstore.py](src/credstore.py).
+This repository holds two Python packages and one protocol:
 
-The vault files are not in this folder. They are in the **vault home**, a separate git
-repository (usually the `vaults/vault-main` submodule of the repository that uses the vault).
+| Part | Folder | Content | Delivery |
+| --- | --- | --- | --- |
+| `maya_auth` | [src/maya_auth/](src/maya_auth/) | The library: the credential store, its builder and sources, the vault store, the socket client | The wheel `maya-auth` |
+| `maya_auth_cli` | [src/maya_auth_cli/](src/maya_auth_cli/) | The command `auth` (the vault CLI) and the files that `create-vault` copies into a new vault | The apt package `maya-auth` installs it next to the wheel |
+| Protocol | [secrets.openrpc.json](secrets.openrpc.json) | The protocol between the credential store and a credential daemon | — |
+
+- A service or a tool reads its secrets through the library.
+- The command `auth` changes the vault files, the keys and the recipients.
+- The wheel holds only `maya_auth`. It has no command and no templates. The library does not import `maya_auth_cli`.
+
+Decisions: [ADL.md](ADL.md) and [adr/](adr/). Design of clone keys: [docs/clone-keys.md](docs/clone-keys.md).
+
+## Credential store
+
+The credential store gives a secret by its vault name, its system name and its secret key. The caller does
+not select a source. Code, skills and rules hold no vault name and no system name: the caller gets them as
+arguments or from its configuration.
+
+```python
+from maya_auth import CredentialStoreBuilder
+
+store = CredentialStoreBuilder().build_default()
+token = store.get_secret("vault-example", "Example API 01", "token", env="EXAMPLE_API_TOKEN")
+```
+
+`env` is optional. It gives an environment variable for the environment source.
+
+`get_credential` gives each secret of one system as an immutable map, e.g. for a credential daemon:
+
+```python
+secrets = store.get_credential("vault-example", "Example API 01")   # {"token": ..., "user": ...}
+```
+
+The environment source does not take part in `get_credential`. Its reason is "the environment gives
+no whole credential".
+
+### Sources
+
+The default preset `build_default(socket=None)` asks these sources in this order:
+
+1. **Socket:** a credential daemon on a Unix socket, through [secrets.openrpc.json](secrets.openrpc.json).
+   The socket path is the argument `socket`, else the variable `AUTH_TRANSPORT_SOCKET`. Without both, the
+   store has no socket. The tool has no default socket path.
+2. **Vault:** the vault home of the vault name, opened with a clone key of this clone. See "Finding the vault".
+3. **Environment:** the variable `env`, else the file that the variable `<env>_FILE` gives.
+
+The three methods use the same order and the same rules. The store asks the next source in these cases. It stops in the other cases:
+
+| Case | Result |
+| --- | --- |
+| No socket is configured | Next source |
+| The socket gives "not granted" (`-32001`) | Next source |
+| The socket gives "failed" (`-32002`), another error or a damaged response | Stop with an error |
+| The socket cannot be used, e.g. no daemon or a timeout | Stop with an error |
+| No vault home is found | Next source |
+| The vault home exists and does not open | Next source |
+| The vault opens, and the system or the secret key is missing | Next source |
+| The environment variable is not set | End of the search |
+
+- If no source gives the secret or the system, the store raises `SecretNotFoundError`. Its message and its `reasons` give
+  the reason of each source.
+- The message gives the `enrol` command only if a vault home exists and does not open.
+- An error message never holds a secret value.
+- The socket client waits 10 seconds for each socket operation. It refuses a response of more than 1 MiB.
+
+### Configuration of a service
+
+A service gives its `credentials` section to `load()`. The store reads each secret at once:
+
+```yaml
+credentials:
+  vault: vault-example
+  secrets:
+    api_token: {entry: "Example API 01", key: "token", env: "EXAMPLE_API_TOKEN"}
+    db_password: {entry: "Example DB 01", key: "password"}
+```
+
+```python
+secrets = CredentialStoreBuilder().build_default().load(config["credentials"])
+token = secrets.get("api_token")
+```
+
+- `vault` and `secrets` are necessary. Each secret needs `entry` and `key`. `env` is optional.
+- Another key in the section is an error, also the key of the earlier daemon configuration.
+- After the read, `load()` removes each variable `env` of the section, and its `<env>_FILE`, from the
+  environment source. Thus the child processes do not get the secrets. If the read fails, the
+  variables stay.
+- `load()` sends one request for each system on one socket connection. It opens each vault one time.
+
+### Builder
+
+The presets give a finished store. The steps give a store with the sources in the order of the calls:
+
+```python
+CredentialStoreBuilder().build_default(socket=None)          # socket, vault, environment
+CredentialStoreBuilder().build_fake({("Example API 01", "token"): "t1"})   # fixed values for tests
+CredentialStoreBuilder().with_socket(path=None).with_vault(locator=None).with_env(environ=None).build()
+CredentialStoreBuilder().with_vault(recipient="service-host1", access_log=False).build()
+CredentialStoreBuilder().with_vault().with_fake({("Example API 01", "token"): "t1"}).build()
+```
+
+- Each step can occur one time. `with_fake` can be combined with the other steps.
+- `with_vault(locator)`: a `VaultLocator`, or a vault home for each vault name. Without it, see "Finding the vault".
+- `with_vault(recipient=NAME)`: only the clone key `clone.NAME.key` opens the vault. The other key files are ignored.
+- `with_vault(access_log=False)`: the store writes no line into `access.log`, e.g. for a vault home that is read-only.
+- `build_default` uses the defaults: the search, each clone key, and the access log.
+- `with_env(environ)`: a mutable mapping. Without it, the store uses `os.environ`.
+- The fake source ignores the vault name. Use `build_fake` in the unit tests of a service.
+  [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake
+  preset and against a temporary vault.
+
+### Public API
+
+The package exports only these names:
+
+| Name | Kind |
+| --- | --- |
+| `CredentialStore` | Interface: `get_secret(vault, system, key, env=None)`, `get_credential(vault, system)`, `load(section)` |
+| `CredentialStoreBuilder` | The presets and the steps |
+| `LoadedSecrets` | Interface: `get(name)`, the result of `load()` |
+| `VaultLocator` | Interface: `locate(vault)`, gives the vault home or `None` |
+| `CredentialStoreError` | The error of the store |
+| `SecretNotFoundError` | A `CredentialStoreError`: no source gives the secret |
+
+The other modules are internal.
+
+## Finding the vault
+
 Each vault is a repository `vault-<name>` in the folder `vaults/`.
+
+- The store and `auth --vault NAME` search `vaults/NAME` in the working folder, then in each parent folder.
+- An argument replaces the search: `with_vault(locator)` in Python, `--vault-home DIR` in the CLI.
+  `locator` is a `VaultLocator` or a vault home path.
+- No environment variable selects the vault home.
+- The CLI has no default vault. Without `--vault` and `--vault-home`, it stops and gives the folders of
+  `vaults/` that it finds.
+- `create-vault` needs `--vault-home`.
+
+## Vault files
+
+The vault files are in the **vault home**, a separate git repository, e.g. `vaults/vault-example`.
 
 | File in the vault home | Committed | Contents |
 | --- | --- | --- |
@@ -20,7 +157,7 @@ Each vault is a repository `vault-<name>` in the folder `vaults/`.
 | `entry-<ID>.json` | no | Edit file of one entry. See "Edit". |
 | `access.log` | no | One line for each secret given out, key operation and failed open. |
 | `.githooks/pre-commit` | yes | Stops a commit of an edit file, a key file and the log. Needs only `sh`. |
-| `setup.sh` | yes | Turn the hook on in a clone: `git config core.hooksPath .githooks`. |
+| `setup.sh` | yes | Turns the hook on in a clone: `git config core.hooksPath .githooks`. |
 
 ## Entries
 
@@ -34,43 +171,18 @@ its encrypted name. This needs the passphrase too, and writes a line to `access.
   `rotate-master-key`, `list-systems` and `get-system` with an entry ID or an encrypted name need them.
 - `vault.json` shows no names, URLs or secrets. `openssl` cannot open an entry.
 
-## Finding the vault
-
-- Python: give `vault_home`. It has no default.
-- CLI: give `--vault-home DIR`, or `--vault NAME` with the folder name of a vault, e.g.
-  `vault-main`. The CLI finds `NAME` with the reference code
-  [submodule-dependencies.py](../../rules/submodule-dependencies.py). It starts in this
-  folder and continues in the repositories above it.
-- The CLI has no default vault. Without the two options, it stops and gives the vaults that it
-  finds: the submodules `vault-*` and the sections `[vault-*]` of `dependencies.txt` in the
-  repositories above this folder.
-- `create-vault` needs `--vault-home`.
-
-## Secrets of a service
-
-[src/secrets_proxy.py](src/secrets_proxy.py) gives the secrets of a service from the vault or from
-environment variables. Copy the file into the source of the project. Do not change a copy.
-
-- The configuration names each secret: its vault entry and key, and its environment variable.
-- If the configuration names a vault, each secret comes from the vault. Else each secret comes from the
-  environment: the variable, or the file that `<variable>_FILE` gives.
-- The environment provider removes the variables after it reads them.
-- If the configuration also gives `vaultkeeper: <socket path>`, each secret of the vault comes from
-  the daemon vaultkeeper of the project `gustaw_vaultkeeper`. The service needs no vault files and
-  no vault tool then.
-
 ## Edit
 
-1. `run.sh edit NAME ...` writes an edit file `entry-<ID>.json` for each system into the
+1. `auth edit NAME ...` writes an edit file `entry-<ID>.json` for each system into the
    vault home, and prints its path. The file has each field. A field without a value is empty.
 2. Change the file. Do not change `name` and `revision`.
-3. `run.sh sync` applies each edit file, then deletes it. Commit the vault home.
+3. `auth sync` applies each edit file, then deletes it. Commit the vault home.
 
 ```json
 {
-  "name": "Github npstash/all 01",
+  "name": "Example API 01",
   "revision": "3f1c0d9a7b2e4c55",
-  "url": "https://github.com/npstash",
+  "url": "https://api.example.com",
   "authority_info": ["What this credential is allowed to do"],
   "credentials": { "username": "", "token": "" }
 }
@@ -86,7 +198,7 @@ environment variables. Copy the file into the source of the project. Do not chan
 `get-system` shows each field on a labelled line. `-` is an empty field:
 
 ```text
-NUC15 SUDO
+HOST1 SSH
   url:            -
   secrets:        password, username
   authority info: -
@@ -96,45 +208,49 @@ NUC15 SUDO
 
 1. A clone key: each `clone.<name>.key` in the vault home that has a
    `recipients/<name>.master.enc` there. The first key that opens its wrapped master key is used.
-2. Else the passphrase: `passphrase=` in Python, or a prompt of the CLI. The CLI asks only if
-   stdin is an interactive terminal. It never reads the passphrase from a pipe or an option.
+2. Else the passphrase: a prompt of the CLI. The CLI asks only if stdin is an interactive
+   terminal. It never reads the passphrase from a pipe, an option or a variable.
 
-The tool reads no environment variables. Exception: the provider `systemd-creds` reads the folder
-`$CREDENTIALS_DIRECTORY` of a systemd unit. An agent shell has no terminal, so only a clone key
-opens the vault there.
+The vault store reads no environment variables. Exception: the provider `systemd-creds` reads the
+folder `$CREDENTIALS_DIRECTORY` of a systemd unit. An agent shell has no terminal, so only a clone
+key opens the vault there.
 
 ## Commands
 
+The command `auth` is the package `maya_auth_cli`. The apt package `maya-auth` installs it with the wheel.
+Its entry point is `maya_auth_cli.cli:main`. In this repository, `run.sh ARGS` runs it from the source
+and is the same as `auth ARGS`.
+
 ```bash
-run.sh create-vault                      # new vault; asks for a new passphrase
-run.sh enrol [NAME] [--provider P]       # key pair for this clone; P: auto, keyring, systemd-creds, none
-run.sh approve-enrol NAME                # in a trusted clone: approve a request
-run.sh refresh-inf [NAME]                # write the .inf of this clone again; see docs/clone-keys.md
-run.sh recipients                        # each recipient: state, this clone, facts of its .inf
-run.sh unenrol [NAME]                    # delete the recipient files; see "Unenrolment"
-run.sh delete-private-clone-key [NAME]   # after the push of unenrol; the provider entry stays
-run.sh unenrol-and-rotate-master-key NAME  # unenrol, new master key; needs the passphrase
-run.sh rotate-master-key                 # new master key, same passphrase; needs the passphrase
-run.sh change-passphrase                 # new passphrase, same keys; needs the old passphrase
-run.sh list-keyring-secrets              # key passphrases of this tool in the OS keyring
-run.sh delete-keyring-secret NAME ...    # delete them, and the key files they open here
-run.sh delete-all-keyring-secrets        # delete all of them, and the key files they open here
-run.sh push-enrol                        # commit and push new recipient files; see "Push"
-run.sh list-systems                      # the names of all systems; only in a terminal, needs the passphrase
-run.sh list-systems --details            # each system as get-system shows it; no values
-run.sh edit SYSTEM ...                   # write edit files; see "Edit"
-run.sh sync                              # apply the edit files
-run.sh get-system SYSTEM                 # url, secret names, authority info; no values
-                                         # SYSTEM: name, entry ID or encrypted name; the last two need the passphrase
-run.sh get-secret SYSTEM KEY             # print one secret value
-run.sh set-system SYSTEM [--url U] [--info LINE ...] [--secret KEY=VALUE ...]
-run.sh delete-system SYSTEM
-run.sh rename-system SYSTEM NEW
-run.sh rename-secret SYSTEM OLD NEW
-run.sh copy-system SYSTEM --to-vault NAME    # copy into another vault; see "Copy and move"
-run.sh move-system SYSTEM --to-vault NAME    # copy, then delete in this vault
-run.sh --vault-home DIR ...
-run.sh --vault NAME ...
+auth create-vault                      # new vault; asks for a new passphrase
+auth enrol [NAME] [--provider P]       # key pair for this clone; P: auto, keyring, systemd-creds, none
+auth approve-enrol NAME                # in a trusted clone: approve a request
+auth refresh-inf [NAME]                # write the .inf of this clone again; see docs/clone-keys.md
+auth recipients                        # each recipient: state, this clone, facts of its .inf
+auth unenrol [NAME]                    # delete the recipient files; see "Unenrolment"
+auth delete-private-clone-key [NAME]   # after the push of unenrol; the provider entry stays
+auth unenrol-and-rotate-master-key NAME  # unenrol, new master key; needs the passphrase
+auth rotate-master-key                 # new master key, same passphrase; needs the passphrase
+auth change-passphrase                 # new passphrase, same keys; needs the old passphrase
+auth list-keyring-secrets              # key passphrases of this tool in the OS keyring
+auth delete-keyring-secret NAME ...    # delete them, and the key files they open here
+auth delete-all-keyring-secrets        # delete all of them, and the key files they open here
+auth push-enrol                        # commit and push new recipient files; see "Push"
+auth list-systems                      # the names of all systems; only in a terminal, needs the passphrase
+auth list-systems --details            # each system as get-system shows it; no values
+auth edit SYSTEM ...                   # write edit files; see "Edit"
+auth sync                              # apply the edit files
+auth get-system SYSTEM                 # url, secret names, authority info; no values
+                                       # SYSTEM: name, entry ID or encrypted name; the last two need the passphrase
+auth get-secret SYSTEM KEY             # print one secret value
+auth set-system SYSTEM [--url U] [--info LINE ...] [--secret KEY=VALUE ...]
+auth delete-system SYSTEM
+auth rename-system SYSTEM NEW
+auth rename-secret SYSTEM OLD NEW
+auth copy-system SYSTEM --to-vault NAME    # copy into another vault; see "Copy and move"
+auth move-system SYSTEM --to-vault NAME    # copy, then delete in this vault
+auth --vault-home DIR ...
+auth --vault NAME ...
 ```
 
 `delete-keyring-secret` and `delete-all-keyring-secrets` also stop the key files of the same
@@ -148,15 +264,14 @@ After `enrol`, `approve-enrol`, `unenrol`, `unenrol-and-rotate-master-key`,
 vault home. After `copy-system`, commit and push the target vault home. After `move-system`,
 commit and push the two vault homes. `push-enrol` does this for `enrol` and `approve-enrol`.
 
-The Python API has the same names, e.g. `Store.approve_enrol()` and `Store.unenrol()`.
+## Command auth from a clone of this repository
 
-## Command auth
-
-`install-completion.sh` installs the command `auth` and its bash completion for the user:
+`install-completion.sh` installs the command `auth` and its bash completion for the user. The command
+runs the `run.sh` of this clone:
 
 ```bash
-./install-completion.sh                  # run it again if the folder of maya moves
-auth --vault vault-main get-system NAME
+./install-completion.sh                  # run it again if this folder moves
+auth --vault vault-example get-system "Example API 01"
 ```
 
 - It writes `~/.local/bin/auth` and `~/.local/share/bash-completion/completions/auth`. It does not change `~/.bashrc`.
@@ -183,11 +298,11 @@ the target vault from `--to-vault NAME` or `--to-vault-home DIR`.
 
 Each clone gets its own key pair. Do not copy keys between clones.
 
-- **In a terminal:** `run.sh enrol`. It shows the key passphrases of this tool in the OS
+- **In a terminal:** `auth enrol`. It shows the key passphrases of this tool in the OS
   keyring, and asks for each one if it is to be deleted. It asks if the new key passphrase
   goes into the keyring. Then it asks for the passphrase. With the passphrase, the clone is
   enrolled at once. With an empty answer, the result is a request.
-- **Without a terminal** (agent, cloud): `run.sh enrol` uses the keyring if there is one, and
+- **Without a terminal** (agent, cloud): `auth enrol` uses the keyring if there is one, and
   writes a request. With no name, it generates one: `auto-<computer>-<user>-<yyyymmdd>[-<N>]`.
   See [docs/clone-keys.md](docs/clone-keys.md#generated-names).
 - **Provider:** `--provider` selects the store of the key passphrase: `auto` (default, as above),
@@ -201,7 +316,7 @@ Each clone gets its own key pair. Do not copy keys between clones.
   `plain, not encrypted: no keyring was used`.
 - **Clone information:** each `enrol` writes `recipients/<name>.inf` beside the `.pub`.
 - **Approval of a request:** push `recipients/<name>.pub` and `recipients/<name>.inf`, e.g. with
-  `run.sh push-enrol`. In a trusted clone, pull and run `run.sh approve-enrol <name>`. It shows the
+  `auth push-enrol`. In a trusted clone, pull and run `auth approve-enrol <name>`. It shows the
   `.inf`. Compare the fingerprint with the one from `enrol`. Push. Pull in the new clone.
 
 The tool sets mode 600 on each key file. If WSL ignores file modes on `/mnt/<drive>`, the tool
@@ -210,7 +325,7 @@ shows the fix: `options = "metadata"` under `[automount]` in `/etc/wsl.conf`, th
 
 ## Push
 
-`run.sh push-enrol` commits and pushes the enrolments. It runs only in a terminal.
+`auth push-enrol` commits and pushes the enrolments. It runs only in a terminal.
 
 1. It walks up from the working folder through each git repository. It stops at a repository
    that does not hold the previous one as a submodule.
@@ -231,9 +346,9 @@ If a rebase fails, the tool aborts it and stops. The commit stays local.
 `unenrol` deletes `recipients/<name>.pub`, `.master.enc` and `.inf`. It needs no passphrase and
 does not change the master key. It works for an approved recipient and for a request.
 
-1. `run.sh unenrol`: the recipient of this clone. `run.sh unenrol NAME`: any recipient.
+1. `auth unenrol`: the recipient of this clone. `auth unenrol NAME`: any recipient.
 2. Commit and push the vault home.
-3. `run.sh delete-private-clone-key`: it deletes `clone.<name>.key`. The provider entry stays,
+3. `auth delete-private-clone-key`: it deletes `clone.<name>.key`. The provider entry stays,
    because it can open key files in other vaults. It refuses while the recipient files are in
    the vault home or in its upstream branch.
 
@@ -249,7 +364,11 @@ An unenrolled clone knows the current master key, and git history keeps its
 with the passphrase. `unenrol-and-rotate-master-key NAME` unenrols the recipient, then rotates.
 Both need the passphrase, so run them in a terminal. Each entry gets a new ID.
 `change-passphrase` encrypts `master.enc.key` and `admin.enc.key` with a new passphrase. It
-needs the old passphrase. Each command copies the files into `.local_assets/` of this folder first.
+needs the old passphrase.
+
+Each of these commands copies the vault files first. The copy goes into
+`.local_assets/maya-auth-backups/` of the top repository that holds the vault home. If the vault
+home is not a submodule, the copy goes into `.local_assets/maya-auth-backups/` beside the vault home.
 
 After `delete-system` and `move-system`, the CLI recommends a rotation of the master key.
 `sync` does this too when it removes a secret. The CLI prints the `rotate-master-key` command
@@ -258,45 +377,20 @@ for a terminal. It does not rotate: a clone key cannot rotate.
 A clone that is unenrolled keeps the secret values from before the rotation, and git history
 keeps old vault files. Change those secrets at the source if necessary.
 
-## Python
+## Access log
 
-Add the `src` folder of this tool to `PYTHONPATH` (`maya/tools/auth/src` from the workspace
-root):
+Each secret that the vault gives out writes a line into `access.log` of the vault home: the
+entry ID, the secret names, the key (`clone-key:<name>:<plain|provider>`) and the file name of
+the caller. See [docs/clone-keys.md](docs/clone-keys.md).
 
-```python
-from credstore import get_credential
-c = get_credential("Github npstash/all 01", vault_home="vaults/vault-main")     # clone key
-c = get_credential("jira", home, passphrase=value_the_script_asked_for)  # no clone key
-c.url, c.authority_info, c.secrets()["token"]   # secrets() is an immutable map
-```
+## Development
 
-Each call writes a line into `access.log`: the entry ID, the secrets, the key
-(`clone-key:<name>:<plain|provider>`) and the file name of the calling script.
-
-A service uses a `Store` with these optional parameters:
-
-```python
-store = Store(home, recipient="vaultkeeper-host", access_log=False)
-store.open()                      # load the master key and vault.json now
-store.entry_id("jira")            # the entry ID: for an audit line without the system name
-```
-
-- `recipient` selects the one clone key that the store uses. It ignores the other key files.
-- `access_log=False` writes no line into `access.log`.
-
-Tests: `run.sh test`. The hook tests need `sh` and `awk`.
-
-### Verified fake
-
-Use `credstore_fake` in the unit tests of the code that reads the vault (rule tests-and-ci). It has
-the read side of `credstore`: `get_credential`, `Store.get_credential`, `Store.open`,
-`Store.entry_id` and `Credential`. It keeps
-the systems in memory and writes no files. Use `Store.set_system` to add the test data.
-
-```python
-import credstore_fake
-credstore_fake.Store(home).set_system("API 01", secrets={"token": "t"})
-```
-
-`tests/test_credstore_contract.py` runs each case against `credstore` and against the fake. When
-the read side of `credstore` changes, change the fake too.
+- `run.sh test` makes the runtime in `.venv/`, installs the test dependencies and runs the tests of
+  both packages, also mypy in strict mode. The tests write only into `.local_assets/`.
+- The hook tests need `sh` and `awk`.
+- The drift test compares `src/maya_auth_cli/templates/setup.sh` with `setup.sh` of maya-agent-kit. It
+  needs the network. Run it alone with `run.sh test -m drift`. The workflow
+  [weekly-tests.yml](.github/workflows/weekly-tests.yml) runs all tests one time each week.
+- Library source: [src/maya_auth/](src/maya_auth/). `vault/` holds the vault store, `sources/` holds the
+  sources of the credential store and the socket client.
+- CLI source: [src/maya_auth_cli/](src/maya_auth_cli/). `templates/` holds the files of a new vault.

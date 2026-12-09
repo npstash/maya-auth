@@ -199,3 +199,9 @@
 - 20261202-03 Nestor d42994f58bba install-completion.sh only warns and prints the fix if argcomplete is missing or ~/.local/bin is not on the PATH; without argcomplete it installs auth without completion
 - 20261202-04 Opus-5.5 d42994f58bba install-completion.sh also replaces the files of the earlier manual installation; it applies the same check to the completion file
 - 20261209-01 Nestor eb5cd98b4702 The auth tool becomes the credential store of ADR-20261209-credential_store_and_split: a builder, sources socket, vault and environment, JSON-RPC daemons, separate repositories, wheels and apt packages
+- 20261209-02 Nestor ef89746b394a A socket that is configured and cannot be reached stops the store with an error
+- 20261209-03 Nestor ef89746b394a There is no environment variable for the vault home; a caller gives a locator or a vault home in code, the CLI gives --vault-home
+- 20261209-04 Nestor ef89746b394a The credential store has three methods: get_secret, get_credential (all secrets of a system, without the environment source) and load
+- 20261209-05 Nestor ef89746b394a The vault source takes a clone key name and can open a vault without an access log
+- 20261209-06 Nestor ef89746b394a The wheel maya-auth holds only the library maya_auth; the CLI maya_auth_cli and the templates of create-vault belong to the apt package
+- 20261209-07 Nestor ef89746b394a The templates keep a copy of setup.sh of maya-agent-kit; a test compares it on each push and each week, and a difference blocks a release

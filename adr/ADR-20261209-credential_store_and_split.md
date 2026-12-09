@@ -31,6 +31,8 @@ the vault", although the credential daemon of the host was available through a m
   - the fake preset: fixed values for tests.
 - The builder also makes a store from single steps in a given order: socket, vault, environment, fake.
   Each step can occur one time. A fake step can be combined with other steps.
+- The store has three methods: one secret of a system (`get_secret`), all secrets of a system (`get_credential`,
+  without the environment source), and the secrets of a configuration section (`load`).
 - The caller gives the vault name, the system name, the secret key and optionally an environment variable for
   each secret. A service can also give its `credentials` configuration section. The store then reads each
   secret of the section at once and removes each environment variable that it read.
@@ -51,8 +53,8 @@ the vault", although the credential daemon of the host was available through a m
   only if a vault home exists and does not open.
 - The socket path comes from an argument of the builder, else from `AUTH_TRANSPORT_SOCKET`. Without both, the
   store has no socket source. The tool has no default socket path.
-- The vault source finds `vaults/<name>` in the start folder or a parent folder. An argument or `AUTH_VAULT_HOME`
-  replaces this search.
+- The vault source finds `vaults/<name>` in the start folder or a parent folder. A locator or a vault home from the
+  caller replaces this search. The vault source can open a vault with a given clone key and without an access log.
 
 ### Protocols
 
@@ -90,7 +92,7 @@ Wheels (pip):
 
 | Package | Repository | Content | Users |
 | --- | --- | --- | --- |
-| `maya-auth` | `maya-auth` | The library `maya_auth`: the credential store, its builder and sources, the vault store, the client of `secrets.openrpc.json` | Each service and tool that reads a secret; the apt packages `maya-auth` and `maya-auth-vaultkeeper-daemon` |
+| `maya-auth` | `maya-auth` | Only the library `maya_auth`: the credential store, its builder and sources, the vault store, the client of `secrets.openrpc.json`. No command and no templates | Each service and tool that reads a secret; the apt packages `maya-auth` and `maya-auth-vaultkeeper-daemon` |
 | `peercred-rpc` | `peercred-rpc` | The library `peercred_rpc`: socket server, peer identification, grants loader, JSON-RPC server, audit log, process protection | The apt packages `maya-auth-vaultkeeper-daemon` and `gustaw-hostops` |
 | `gustaw-hostops-client` | `gustaw_hostops` | The client of `hostops.openrpc.json` | `gustaw_agent_broker`, `gustaw_security_scanner` |
 | `gustaw-agent-broker-client` | `gustaw_agent_broker` | The client of the Agent Broker, its message schema and its certificate tool | `gustaw_voice_code`, `gustaw_security_scanner`, `gustaw_claude_server` |
@@ -104,7 +106,7 @@ apt packages:
 
 | Package | Repository | Content | Install target |
 | --- | --- | --- | --- |
-| `maya-auth` | `maya-auth` | The command `auth` (the vault CLI) and its bash completion, in the virtual environment `/opt/maya-auth` with the wheel `maya-auth` | Each host and workstation where a person or an agent uses a vault |
+| `maya-auth` | `maya-auth` | The command `auth` (the vault CLI, the package `maya_auth_cli` with the templates of `create-vault`) and its bash completion, in the virtual environment `/opt/maya-auth` with the wheel `maya-auth`. The wheel does not contain the CLI | Each host and workstation where a person or an agent uses a vault |
 | `maya-auth-vaultkeeper-daemon` | `vaultkeeper_daemon` | The credential daemon, its systemd units, its configuration example, in `/opt/maya-auth-vaultkeeper-daemon` with the wheels `maya-auth` and `peercred-rpc` | A host with service containers |
 | `gustaw-hostops` | `gustaw_hostops` | The host operation daemon, its systemd units, its configuration example, in `/opt/gustaw-hostops` with the wheel `peercred-rpc` | A host with gustaw service containers |
 

@@ -1,5 +1,6 @@
+"""Tests of the vault store and the command auth, with temporary vaults in tmp_path."""
 import base64
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 import getpass
 import hashlib
 import inspect
@@ -14,21 +15,17 @@ from pathlib import Path
 
 import pytest
 
-import credstore as cs
+from helpers import isolate  # noqa: F401 - fixture
+from maya_auth_cli import cli
+from maya_auth.vault import access_log, clone_info, crypto, gitcmd, model, providers, push_enrol, terminal
+from maya_auth.vault import store as vs
+from maya_auth.vault.errors import CredentialError, NoWayToOpen
 
 PW = "test-passphrase"
-SYS = "Github npstash/all 01"
+SYS = "Example API 01"
 
 
-@pytest.fixture(autouse=True)
-def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Backups into tmp_path, no real keyring, the caller from the Python stack."""
-    monkeypatch.setattr(cs, "BACKUPS", tmp_path / "backups")
-    monkeypatch.setattr(cs, "PROVIDERS", [])
-    monkeypatch.setattr(cs, "_CLI", False)
-
-
-class FakeProvider(cs.Provider):
+class FakeProvider(providers.Provider):
     name = "fake"
 
     def __init__(self) -> None:
@@ -53,20 +50,20 @@ class FakeProvider(cs.Provider):
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:
     provider = FakeProvider()
-    monkeypatch.setattr(cs, "PROVIDERS", [provider])
+    monkeypatch.setattr(providers, "PROVIDERS", [provider])
     return provider
 
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     vault = tmp_path / "vault-home"
-    cs.Store(vault, PW).create_vault()
+    vs.Store(vault, PW).create_vault(cli.TEMPLATES)
     return vault
 
 
 def edit(home: Path, system: str, passphrase: str = PW, **fields: object) -> Path:
     """Write the edit file of `system`, change `fields` in it, and give its path."""
-    path = cs.Store(home, passphrase).edit([system])[0]
+    path = vs.Store(home, passphrase).edit([system])[0]
     doc = json.loads(path.read_text())
     for key, value in fields.items():
         if value is None:
@@ -80,11 +77,11 @@ def edit(home: Path, system: str, passphrase: str = PW, **fields: object) -> Pat
 def put(home: Path, name: str, url: str = "https://g", info: tuple[str, ...] = ("scope line",), **secrets: str) -> None:
     """Add or change a system as a user does: edit, then sync."""
     edit(home, name, url=url, authority_info=list(info), credentials=dict(secrets))
-    cs.Store(home, PW).sync()
+    vs.Store(home, PW).sync()
 
 
 def secrets(home: Path, name: str, passphrase: str = PW) -> dict[str, str]:
-    return dict(cs.Store(home, passphrase).get_credential(name).secrets())
+    return dict(vs.Store(home, passphrase).get_credential(name).secrets())
 
 
 def stamp(path: Path) -> tuple[bytes, int]:
@@ -113,14 +110,14 @@ def vault_entries(home: Path) -> dict[str, dict[str, str]]:
 @pytest.mark.parametrize("size", [0, 1, 15, 16, 17, 2000])
 def test_master_enc_key_has_the_openssl_enc_aes_256_cbc_format(size: int) -> None:
     data = (bytes(range(256)) * 8)[:size]
-    out = cs.encrypt(data, "pw")
+    out = crypto.encrypt(data, "pw")
     assert out.startswith(b"Salted__")
     assert len(out) == 16 + 16 * (size // 16 + 1)          # header + salt + PKCS7-padded blocks
-    assert cs.decrypt(out, "pw") == data
-    assert cs.encrypt(data, "pw") != out                   # a fresh salt every time
+    assert crypto.decrypt(out, "pw") == data
+    assert crypto.encrypt(data, "pw") != out                   # a fresh salt every time
     try:                                                   # CBC carries no MAC, so a wrong
-        assert cs.decrypt(out, "wrong") != data            # key may pass the padding check
-    except cs.CredentialError:
+        assert crypto.decrypt(out, "wrong") != data            # key may pass the padding check
+    except CredentialError:
         pass
 
 
@@ -136,58 +133,58 @@ def test_openssl_opens_the_two_key_files_with_the_passphrase(home: Path) -> None
 
 
 def test_vault_json_shows_no_names_and_no_secrets(home: Path) -> None:
-    put(home, SYS, username="npstash", token="ghp_x")
+    put(home, SYS, username="example-user", token="ghp_x")
     text = (home / "vault.json").read_text()
-    assert SYS not in text and "npstash" not in text and "ghp_x" not in text and "https://g" not in text
+    assert SYS not in text and "example-user" not in text and "ghp_x" not in text and "https://g" not in text
     doc = vault_doc(home)
     entries = vault_entries(home)
-    assert doc["format"] == 2 and list(entries) == [cs.entry_id(cs.Store(home, PW)._load_key(), SYS)]
+    assert doc["format"] == 2 and list(entries) == [crypto.entry_id(vs.Store(home, PW)._load_key(), SYS)]
     assert re.fullmatch(r"[0-9a-f]{32}", next(iter(entries)))
     assert set(entries[next(iter(entries))]) == {"name", "data"}
 
 
 def test_the_entry_id_depends_on_the_master_key_and_the_name() -> None:
-    a, b = cs._new_master_key(), cs._new_master_key()
-    assert cs.entry_id(a, SYS) == cs.entry_id(a, SYS)
-    assert cs.entry_id(a, SYS) != cs.entry_id(b, SYS) and cs.entry_id(a, SYS) != cs.entry_id(a, "jira")
+    a, b = crypto.new_master_key(), crypto.new_master_key()
+    assert crypto.entry_id(a, SYS) == crypto.entry_id(a, SYS)
+    assert crypto.entry_id(a, SYS) != crypto.entry_id(b, SYS) and crypto.entry_id(a, SYS) != crypto.entry_id(a, "jira")
 
 
 def test_a_damaged_or_moved_entry_is_rejected(home: Path) -> None:
     put(home, SYS, token="t")
     put(home, "jira", password="p")
     doc = vault_doc(home)
-    sys_id, jira_id = (cs.entry_id(cs.Store(home, PW)._load_key(), n) for n in (SYS, "jira"))
+    sys_id, jira_id = (crypto.entry_id(vs.Store(home, PW)._load_key(), n) for n in (SYS, "jira"))
     entries = cast("dict[str, dict[str, str]]", doc["entries"])
     good = json.dumps(doc)
     data = base64.b64decode(entries[sys_id]["data"])
     entries[sys_id]["data"] = base64.b64encode(data[:-1] + bytes([data[-1] ^ 1])).decode()
     (home / "vault.json").write_text(json.dumps(doc))
-    with pytest.raises(cs.CredentialError, match="cannot be decrypted"):
-        cs.Store(home, PW).get_credential(SYS)
+    with pytest.raises(CredentialError, match="cannot be decrypted"):
+        vs.Store(home, PW).get_credential(SYS)
     doc = json.loads(good)                                 # the data of jira in the slot of SYS
     doc["entries"][sys_id]["data"] = doc["entries"][jira_id]["data"]
     (home / "vault.json").write_text(json.dumps(doc))
-    with pytest.raises(cs.CredentialError, match="cannot be decrypted"):
-        cs.Store(home, PW).get_credential(SYS)
+    with pytest.raises(CredentialError, match="cannot be decrypted"):
+        vs.Store(home, PW).get_credential(SYS)
 
 
 def test_the_names_open_only_with_the_admin_key(home: Path) -> None:
     put(home, SYS, token="t")
-    store = cs.Store(home, PW)
+    store = vs.Store(home, PW)
     pem = store._admin_pem(store._confirm_passphrase())
-    assert list(store._names(cs._admin_key(pem)).values()) == [SYS]
+    assert list(store._names(crypto.admin_key(pem)).values()) == [SYS]
 
 
 # -- edit and sync -------------------------------------------------------------------------
 
 def test_edit_writes_all_fields_with_empty_secrets(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    put(home, SYS, username="npstash", token="ghp_x")
-    assert cs.main(["--vault-home", str(home), "edit", SYS]) == 1     # no clone key, no terminal
-    cs.Store(home, PW).enrol("here", None)
+    put(home, SYS, username="example-user", token="ghp_x")
+    assert cli.main(["--vault-home", str(home), "edit", SYS]) == 1     # no clone key, no terminal
+    vs.Store(home, PW).enrol("here", None)
     capsys.readouterr()
-    assert cs.main(["--vault-home", str(home), "edit", SYS]) == 0
+    assert cli.main(["--vault-home", str(home), "edit", SYS]) == 0
     path = Path(capsys.readouterr().out.strip())
-    assert path == home / f"entry-{cs.entry_id(cs.Store(home)._load_key(), SYS)}.json"
+    assert path == home / f"entry-{crypto.entry_id(vs.Store(home)._load_key(), SYS)}.json"
     doc = json.loads(path.read_text())
     assert doc == {"name": SYS, "revision": doc["revision"], "url": "https://g", "authority_info": ["scope line"],
                    "credentials": {"username": "", "token": ""}}
@@ -195,13 +192,13 @@ def test_edit_writes_all_fields_with_empty_secrets(home: Path, capsys: pytest.Ca
 
 
 def test_edit_of_a_new_system_writes_an_empty_entry(home: Path) -> None:
-    path = cs.Store(home, PW).edit(["new one"])[0]
+    path = vs.Store(home, PW).edit(["new one"])[0]
     assert json.loads(path.read_text()) == {"name": "new one", "revision": "", "url": "",
                                             "authority_info": [], "credentials": {}}
 
 
 def test_edit_of_a_system_without_url_and_authority_info_writes_empty_fields(home: Path) -> None:
-    store = cs.Store(home, PW)
+    store = vs.Store(home, PW)
     store.set_system("bare", secrets={"token": "t"})
     path = store.edit(["bare"])[0]
     doc = json.loads(path.read_text())
@@ -213,84 +210,84 @@ def test_edit_of_a_system_without_url_and_authority_info_writes_empty_fields(hom
 
 
 def test_get_system_shows_each_field_with_a_label(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    store = cs.Store(home, PW)
+    store = vs.Store(home, PW)
     store.set_system("bare", secrets={"user": "u", "token": "t"})
     store.set_system("full", url="https://x", authority_info=["read", "write"], secrets={"token": "t"})
     store.enrol("here", None)
     capsys.readouterr()
-    assert cs.main(["--vault-home", str(home), "get-system", "bare"]) == 0
+    assert cli.main(["--vault-home", str(home), "get-system", "bare"]) == 0
     assert capsys.readouterr().out == "bare\n  url:            -\n  secrets:        token, user\n  authority info: -\n"
-    assert cs.main(["--vault-home", str(home), "get-system", "full"]) == 0
+    assert cli.main(["--vault-home", str(home), "get-system", "full"]) == 0
     assert capsys.readouterr().out == ("full\n  url:            https://x\n  secrets:        token\n"
                                        "  authority info: read\n                  write\n")
 
 
 def test_edit_refuses_an_existing_edit_file(home: Path) -> None:
-    cs.Store(home, PW).edit([SYS])
-    with pytest.raises(cs.CredentialError, match="exists already"):
-        cs.Store(home, PW).edit(["other", SYS])
+    vs.Store(home, PW).edit([SYS])
+    with pytest.raises(CredentialError, match="exists already"):
+        vs.Store(home, PW).edit(["other", SYS])
     assert len(list(home.glob("entry-*.json"))) == 1       # nothing written
 
 
 def test_sync_applies_the_changes_and_deletes_the_files(home: Path) -> None:
-    put(home, SYS, username="npstash", token="t", pw="p")
+    put(home, SYS, username="example-user", token="t", pw="p")
     put(home, "jira", password="j")
     edit(home, SYS, url=None, authority_info=["new scope"],
          credentials={"username": "", "token": "changed", "new": "n"})     # pw removed, url removed
     edit(home, "jira")                                     # unchanged
-    assert sorted(cs.Store(home, PW).sync()) == sorted([SYS, "jira"])
-    c = cs.Store(home, PW).get_credential(SYS)
+    assert sorted(vs.Store(home, PW).sync()) == sorted([SYS, "jira"])
+    c = vs.Store(home, PW).get_credential(SYS)
     assert (c.url, c.authority_info) == (None, ("new scope",))
-    assert dict(c.secrets()) == {"username": "npstash", "token": "changed", "new": "n"}
+    assert dict(c.secrets()) == {"username": "example-user", "token": "changed", "new": "n"}
     assert secrets(home, "jira") == {"password": "j"}
     assert not list(home.glob("entry-*.json"))
 
 
 def test_sync_without_edit_files_is_an_error(home: Path) -> None:
-    with pytest.raises(cs.CredentialError, match=r"no entry-\*\.json .*run edit NAME first"):
-        cs.Store(home, PW).sync()
+    with pytest.raises(CredentialError, match=r"no entry-\*\.json .*run edit NAME first"):
+        vs.Store(home, PW).sync()
 
 
 def test_an_unchanged_edit_file_leaves_vault_json_alone(home: Path) -> None:
     put(home, SYS, token="t")
     before = stamp(home / "vault.json")
     edit(home, SYS)
-    cs.Store(home, PW).sync()
-    cs.Store(home, PW).get_credential(SYS)
+    vs.Store(home, PW).sync()
+    vs.Store(home, PW).get_credential(SYS)
     assert stamp(home / "vault.json") == before
 
 
 def test_a_blank_secret_without_a_stored_value_is_an_error(home: Path) -> None:
-    edit(home, SYS, credentials={"username": "npstash", "token": ""})
-    with pytest.raises(cs.CredentialError, match="blank and the vault has no value"):
-        cs.Store(home, PW).sync()
+    edit(home, SYS, credentials={"username": "example-user", "token": ""})
+    with pytest.raises(CredentialError, match="blank and the vault has no value"):
+        vs.Store(home, PW).sync()
 
 
 def test_sync_refuses_a_stale_edit_file(home: Path) -> None:
     put(home, SYS, token="t")
     edit(home, SYS, credentials={"token": "from the file"})
-    cs.Store(home, PW).set_system(SYS, secrets={"token": "set later"})
-    with pytest.raises(cs.CredentialError, match="changed after edit; run edit again"):
-        cs.Store(home, PW).sync()
+    vs.Store(home, PW).set_system(SYS, secrets={"token": "set later"})
+    with pytest.raises(CredentialError, match="changed after edit; run edit again"):
+        vs.Store(home, PW).sync()
     assert secrets(home, SYS) == {"token": "set later"}
 
 
 def test_sync_refuses_an_edit_file_of_a_system_that_was_added_since(home: Path) -> None:
     edit(home, SYS, credentials={"token": "a"})
-    cs.Store(home, PW).set_system(SYS, secrets={"token": "b"})
-    with pytest.raises(cs.CredentialError, match="changed after edit"):
-        cs.Store(home, PW).sync()
+    vs.Store(home, PW).set_system(SYS, secrets={"token": "b"})
+    with pytest.raises(CredentialError, match="changed after edit"):
+        vs.Store(home, PW).sync()
 
 
 def test_sync_refuses_a_changed_name_and_unknown_fields(home: Path) -> None:
     put(home, SYS, token="t")
     path = edit(home, SYS, name="renamed")
-    with pytest.raises(cs.CredentialError, match="does not belong to this file; to rename a system, use rename"):
-        cs.Store(home, PW).sync()
+    with pytest.raises(CredentialError, match="does not belong to this file; to rename a system, use rename"):
+        vs.Store(home, PW).sync()
     path.unlink()
     edit(home, SYS, alias_of="x")
-    with pytest.raises(cs.CredentialError, match="unknown fields: alias_of"):
-        cs.Store(home, PW).sync()
+    with pytest.raises(CredentialError, match="unknown fields: alias_of"):
+        vs.Store(home, PW).sync()
 
 
 def test_sync_applies_all_files_or_none(home: Path) -> None:
@@ -298,8 +295,8 @@ def test_sync_applies_all_files_or_none(home: Path) -> None:
     edit(home, SYS, credentials={"token": "new"})
     edit(home, "bad", credentials={"k": ""})
     before = stamp(home / "vault.json")
-    with pytest.raises(cs.CredentialError, match="blank"):
-        cs.Store(home, PW).sync()
+    with pytest.raises(CredentialError, match="blank"):
+        vs.Store(home, PW).sync()
     assert stamp(home / "vault.json") == before and len(list(home.glob("entry-*.json"))) == 2
 
 
@@ -312,84 +309,84 @@ def test_edit_files_are_ignored_by_git(home: Path) -> None:
 def test_secrets_map_is_immutable(home: Path) -> None:
     put(home, SYS, token="t")
     with pytest.raises(TypeError):
-        cast("dict[str, str]", cs.Store(home, PW).get_credential(SYS).secrets())["token"] = "x"
+        cast("dict[str, str]", vs.Store(home, PW).get_credential(SYS).secrets())["token"] = "x"
 
 
 def test_no_listing_without_the_passphrase(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     put(home, SYS, token="t")
-    assert not hasattr(cs, "list_systems") and not hasattr(cs.Store, "read_index")
+    assert not hasattr(vs, "list_systems") and not hasattr(vs.Store, "read_index")
     with pytest.raises(SystemExit):
-        cs.main(["--vault-home", str(home), "list"])
-    with pytest.raises(cs.CredentialError) as error:
-        cs.Store(home, PW).get_credential("Github")
+        cli.main(["--vault-home", str(home), "list"])
+    with pytest.raises(CredentialError) as error:
+        vs.Store(home, PW).get_credential("Github")
     assert str(error.value) == "unknown system 'Github'"   # no names of other systems
 
 
 def test_list_systems_needs_a_terminal_and_the_passphrase(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     put(home, "b", token="t")
     put(home, "a", token="t")
-    cs.Store(home, PW).enrol("here", None)
-    with pytest.raises(cs.CredentialError, match="needs the master passphrase"):
-        cs.Store(home).list_systems()                      # a clone key alone does not open the names
-    assert cs.Store(home, PW).list_systems() == ["a", "b"]
+    vs.Store(home, PW).enrol("here", None)
+    with pytest.raises(CredentialError, match="needs the master passphrase"):
+        vs.Store(home).list_systems()                      # a clone key alone does not open the names
+    assert vs.Store(home, PW).list_systems() == ["a", "b"]
     assert log_lines(home)[-1][1] == "list-systems"
     asked: list[str] = []
     monkeypatch.setattr(getpass, "getpass", recording_getpass(asked))
-    monkeypatch.setattr(cs, "_tty", lambda: False)
+    monkeypatch.setattr(terminal, "tty", lambda: False)
     capsys.readouterr()
-    assert cs.main(["--vault-home", str(home), "list-systems"]) == 1 and not asked
+    assert cli.main(["--vault-home", str(home), "list-systems"]) == 1 and not asked
     assert "list-systems runs only in a terminal" in capsys.readouterr().err
-    monkeypatch.setattr(cs, "_tty", lambda: True)
-    assert cs.main(["--vault-home", str(home), "list-systems"]) == 0 and asked == ["Master passphrase: "]
+    monkeypatch.setattr(terminal, "tty", lambda: True)
+    assert cli.main(["--vault-home", str(home), "list-systems"]) == 0 and asked == ["Master passphrase: "]
     assert capsys.readouterr().out == "a\nb\n"                 # only the names
-    assert cs.main(["--vault-home", str(home), "list-systems", "--details"]) == 0
+    assert cli.main(["--vault-home", str(home), "list-systems", "--details"]) == 0
     assert capsys.readouterr().out == ("a\n  url:            https://g\n  secrets:        token\n  authority info: scope line\n"
                                        "b\n  url:            https://g\n  secrets:        token\n  authority info: scope line\n")
 
 
 def test_get_system_by_entry_id_or_encrypted_name_needs_the_passphrase(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    cs.Store(home, PW).set_system(SYS, url="https://g", authority_info=["scope"], secrets={"token": "t"})
-    cs.Store(home, PW).enrol("here", None)
+    vs.Store(home, PW).set_system(SYS, url="https://g", authority_info=["scope"], secrets={"token": "t"})
+    vs.Store(home, PW).enrol("here", None)
     [(eid, record)] = vault_entries(home).items()
     for key in (eid, record["name"]):
-        with pytest.raises(cs.CredentialError, match="needs the master passphrase"):
-            cs.Store(home).get_system(key)                 # a clone key alone does not open the name
-        c = cs.Store(home, PW).get_system(key)
+        with pytest.raises(CredentialError, match="needs the master passphrase"):
+            vs.Store(home).get_system(key)                 # a clone key alone does not open the name
+        c = vs.Store(home, PW).get_system(key)
         assert (c.name, c.url, list(c.secrets())) == (SYS, "https://g", ["token"])
         line = log_lines(home)[-1]
         assert (line[1], line[3]) == ("get-system", f'"{eid}"')
-    with pytest.raises(cs.CredentialError, match="unknown system"):
-        cs.Store(home, PW).get_secret(eid, "token")        # only get-system takes an ID
+    with pytest.raises(CredentialError, match="unknown system"):
+        vs.Store(home, PW).get_secret(eid, "token")        # only get-system takes an ID
     before = len(log_lines(home))
-    assert cs.Store(home).get_system(SYS).name == SYS      # a name needs no passphrase and no log line
+    assert vs.Store(home).get_system(SYS).name == SYS      # a name needs no passphrase and no log line
     assert len(log_lines(home)) == before
     asked: list[str] = []
     monkeypatch.setattr(getpass, "getpass", recording_getpass(asked))
-    monkeypatch.setattr(cs, "_tty", lambda: True)
+    monkeypatch.setattr(terminal, "tty", lambda: True)
     capsys.readouterr()
-    assert cs.main(["--vault-home", str(home), "get-system", eid]) == 0 and asked == ["Master passphrase: "]
+    assert cli.main(["--vault-home", str(home), "get-system", eid]) == 0 and asked == ["Master passphrase: "]
     assert capsys.readouterr().out == f"{SYS}\n  url:            https://g\n  secrets:        token\n  authority info: scope\n"
 
 
 def test_set_system_adds_and_updates(home: Path) -> None:
-    cs.Store(home, PW).set_system(SYS, url="https://g", authority_info=["a"], secrets={"token": "t"})
-    cs.Store(home, PW).set_system(SYS, secrets={"user": "u"})
-    c = cs.Store(home, PW).get_credential(SYS)
+    vs.Store(home, PW).set_system(SYS, url="https://g", authority_info=["a"], secrets={"token": "t"})
+    vs.Store(home, PW).set_system(SYS, secrets={"user": "u"})
+    c = vs.Store(home, PW).get_credential(SYS)
     assert (c.url, c.authority_info, dict(c.secrets())) == ("https://g", ("a",), {"token": "t", "user": "u"})
 
 
 def test_delete_system(home: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).delete_system(SYS)
+    vs.Store(home, PW).delete_system(SYS)
     assert vault_entries(home) == {}
-    with pytest.raises(cs.CredentialError, match="unknown system"):
-        cs.Store(home, PW).delete_system(SYS)
+    with pytest.raises(CredentialError, match="unknown system"):
+        vs.Store(home, PW).delete_system(SYS)
 
 
 def test_system_names_are_checked(home: Path) -> None:
     for bad in ("", "  ", "a\nb", "x" * 300):
-        with pytest.raises(cs.CredentialError, match="system name .* is not valid"):
-            cs.Store(home, PW).get_system(bad)
+        with pytest.raises(CredentialError, match="system name .* is not valid"):
+            vs.Store(home, PW).get_system(bad)
 
 
 # -- rename ------------------------------------------------------------------------------
@@ -397,15 +394,15 @@ def test_system_names_are_checked(home: Path) -> None:
 def test_rename_system_keeps_secrets_and_changes_the_id(home: Path) -> None:
     put(home, "old", token="t")
     before = set(vault_entries(home))
-    cs.Store(home, PW).rename_system("old", "new")
+    vs.Store(home, PW).rename_system("old", "new")
     assert secrets(home, "new") == {"token": "t"} and set(vault_entries(home)) != before
-    with pytest.raises(cs.CredentialError, match="unknown system 'old'"):
-        cs.Store(home, PW).get_system("old")
+    with pytest.raises(CredentialError, match="unknown system 'old'"):
+        vs.Store(home, PW).get_system("old")
 
 
 def test_rename_secret_keeps_value(home: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).rename_secret(SYS, "token", "pat")
+    vs.Store(home, PW).rename_secret(SYS, "token", "pat")
     assert secrets(home, SYS) == {"pat": "t"}
 
 
@@ -413,32 +410,32 @@ def test_rename_refuses_conflicts(home: Path) -> None:
     put(home, "a", x="1", y="2")
     put(home, "b", z="3")
     for system, new in (("a", "b"), ("missing", "c"), ("a", "")):
-        with pytest.raises(cs.CredentialError):
-            cs.Store(home, PW).rename_system(system, new)
-    with pytest.raises(cs.CredentialError):
-        cs.Store(home, PW).rename_secret("a", "x", "y")
+        with pytest.raises(CredentialError):
+            vs.Store(home, PW).rename_system(system, new)
+    with pytest.raises(CredentialError):
+        vs.Store(home, PW).rename_secret("a", "x", "y")
 
 
 # -- errors, CLI -------------------------------------------------------------------------
 
 def test_error_messages(home: Path) -> None:
     put(home, SYS, token="t")
-    with pytest.raises(cs.CredentialError, match="unknown system 'zz'"):
-        cs.Store(home, PW).get_credential("zz")
+    with pytest.raises(CredentialError, match="unknown system 'zz'"):
+        vs.Store(home, PW).get_credential("zz")
     # CBC carries no MAC, so roughly 0.4% of wrong passphrases pass the padding check and
     # the failure surfaces one step later. Every route gives a clear CredentialError.
-    with pytest.raises(cs.CredentialError, match="could not decrypt the master key|"
+    with pytest.raises(CredentialError, match="could not decrypt the master key|"
                                                  "does not hold a usable master key|"
                                                  "cannot be decrypted|Incorrect padding"):
-        cs.Store(home, "wrong").get_credential(SYS)
-    with pytest.raises(cs.NoWayToOpen, match="no way to open the vault.*enrol"):
-        cs.Store(home).get_credential(SYS)  # neither a clone key nor a passphrase
+        vs.Store(home, "wrong").get_credential(SYS)
+    with pytest.raises(NoWayToOpen, match="no way to open the vault.*enrol"):
+        vs.Store(home).get_credential(SYS)  # neither a clone key nor a passphrase
 
 
 def test_cli(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cs.Store(home, PW).enrol("here", None)                 # the CLI opens the vault with this key
+    vs.Store(home, PW).enrol("here", None)                 # the CLI opens the vault with this key
     def run(*a: str) -> int:
-        return cs.main(["--vault-home", str(home), *a])
+        return cli.main(["--vault-home", str(home), *a])
 
     assert run("set-system", SYS, "--url", "https://g", "--info", "scope", "--secret", "token=t") == 0
     assert run("rename-secret", SYS, "token", "pat") == 0
@@ -466,7 +463,7 @@ def test_cli(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_cli_without_a_key_or_terminal_cannot_open_the_vault(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     put(home, SYS, token="t")
-    assert cs.main(["--vault-home", str(home), "get-system", SYS]) == 1
+    assert cli.main(["--vault-home", str(home), "get-system", SYS]) == 1
     assert "no way to open the vault" in capsys.readouterr().err
 
 
@@ -474,10 +471,10 @@ def test_the_cli_asks_for_the_passphrase_only_in_a_terminal(home: Path, monkeypa
     put(home, SYS, token="t")
     asked: list[str] = []
     monkeypatch.setattr(getpass, "getpass", recording_getpass(asked))
-    monkeypatch.setattr(cs, "_tty", lambda: False)
-    assert cs.main(["--vault-home", str(home), "get-system", SYS]) == 1 and not asked
-    monkeypatch.setattr(cs, "_tty", lambda: True)
-    assert cs.main(["--vault-home", str(home), "get-system", SYS]) == 0 and asked == ["Master passphrase: "]
+    monkeypatch.setattr(terminal, "tty", lambda: False)
+    assert cli.main(["--vault-home", str(home), "get-system", SYS]) == 1 and not asked
+    monkeypatch.setattr(terminal, "tty", lambda: True)
+    assert cli.main(["--vault-home", str(home), "get-system", SYS]) == 0 and asked == ["Master passphrase: "]
 
 
 # -- key rotation ----------------------------------------------------------------------------
@@ -491,85 +488,85 @@ def test_rotate_master_key_keeps_passphrase_and_secrets(home: Path) -> None:
     put(home, "LDAP", password="p")
     old_key, old_ids, admin = master_key(home), set(vault_entries(home)), (home / "admin.enc.key").read_bytes()
 
-    backup = cs.Store(home, PW).rotate_master_key()
+    backup = vs.Store(home, PW).rotate_master_key()
 
     assert master_key(home) != old_key
     assert set(vault_entries(home)).isdisjoint(old_ids)            # new IDs
     assert secrets(home, SYS) == {"token": "t"} and secrets(home, "LDAP") == {"password": "p"}
     assert (backup / "master.enc.key").read_bytes() == old_key             # old key kept
-    assert cs.decrypt(old_key, PW) != cs.decrypt(master_key(home), PW)    # a genuinely new key
+    assert crypto.decrypt(old_key, PW) != crypto.decrypt(master_key(home), PW)    # a genuinely new key
     assert (home / "admin.enc.key").read_bytes() == admin                  # the same admin key
 
 
 def test_rotate_master_key_needs_the_passphrase_and_rewraps_for_each_clone(home: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("a", None)
-    cs.Store(home, PW).enrol("b", None)
-    with pytest.raises(cs.CredentialError, match="needs the master passphrase"):
-        cs.Store(home).rotate_master_key()                        # a clone key alone cannot write master.enc.key
-    with pytest.raises(cs.CredentialError, match="does not open master.enc.key"):
-        cs.Store(home, "wrong").rotate_master_key()
+    vs.Store(home, PW).enrol("a", None)
+    vs.Store(home, PW).enrol("b", None)
+    with pytest.raises(CredentialError, match="needs the master passphrase"):
+        vs.Store(home).rotate_master_key()                        # a clone key alone cannot write master.enc.key
+    with pytest.raises(CredentialError, match="does not open master.enc.key"):
+        vs.Store(home, "wrong").rotate_master_key()
     old = (home / "recipients" / "b.master.enc").read_bytes()
-    cs.Store(home, PW).rotate_master_key()
+    vs.Store(home, PW).rotate_master_key()
     assert (home / "recipients" / "b.master.enc").read_bytes() != old
     (home / "clone.a.key").unlink()
-    store = cs.Store(home)
+    store = vs.Store(home)
     assert dict(store.get_credential(SYS).secrets()) == {"token": "t"} and store.method == "clone-key:b:plain"
 
 
 def test_change_passphrase_leaves_the_keys_and_vault_alone(home: Path) -> None:
     put(home, SYS, token="t")
-    content, vault = cs.decrypt(master_key(home), PW), (home / "vault.json").read_bytes()
-    admin = cs.decrypt((home / "admin.enc.key").read_bytes(), PW)
+    content, vault = crypto.decrypt(master_key(home), PW), (home / "vault.json").read_bytes()
+    admin = crypto.decrypt((home / "admin.enc.key").read_bytes(), PW)
 
-    cs.Store(home, PW).change_passphrase("brand-new")
+    vs.Store(home, PW).change_passphrase("brand-new")
 
-    assert cs.decrypt(master_key(home), "brand-new") == content   # same keys, new wrapping
-    assert cs.decrypt((home / "admin.enc.key").read_bytes(), "brand-new") == admin
+    assert crypto.decrypt(master_key(home), "brand-new") == content   # same keys, new wrapping
+    assert crypto.decrypt((home / "admin.enc.key").read_bytes(), "brand-new") == admin
     assert (home / "vault.json").read_bytes() == vault
-    with pytest.raises(cs.CredentialError, match="could not decrypt the master key"):
-        cs.Store(home, PW).get_credential(SYS)
+    with pytest.raises(CredentialError, match="could not decrypt the master key"):
+        vs.Store(home, PW).get_credential(SYS)
     assert secrets(home, SYS, "brand-new") == {"token": "t"}
 
 
 def test_change_passphrase_needs_the_old_passphrase(home: Path) -> None:
-    cs.Store(home, PW).enrol("a", None)
-    with pytest.raises(cs.CredentialError, match="needs the master passphrase"):
-        cs.Store(home).change_passphrase("brand-new")           # admin.enc.key needs it too
-    cs.Store(home, PW).change_passphrase("brand-new")
+    vs.Store(home, PW).enrol("a", None)
+    with pytest.raises(CredentialError, match="needs the master passphrase"):
+        vs.Store(home).change_passphrase("brand-new")           # admin.enc.key needs it too
+    vs.Store(home, PW).change_passphrase("brand-new")
     (home / "clone.a.key").unlink()
-    cs.Store(home, "brand-new").set_system(SYS, secrets={"k": "v"})
+    vs.Store(home, "brand-new").set_system(SYS, secrets={"k": "v"})
 
 
 def test_rotation_and_passphrase_change_combine(home: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).rotate_master_key()
-    cs.Store(home, PW).change_passphrase("second")
-    cs.Store(home, "second").rotate_master_key()
+    vs.Store(home, PW).rotate_master_key()
+    vs.Store(home, PW).change_passphrase("second")
+    vs.Store(home, "second").rotate_master_key()
     assert secrets(home, SYS, "second") == {"token": "t"}
 
 
 def test_the_tool_never_reads_the_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CREDSTORE_PASSPHRASE", PW)
     put(home, SYS, token="t")
-    with pytest.raises(cs.CredentialError, match="no way to open the vault"):
-        cs.Store(home).get_credential(SYS)         # the variable is set, and ignored
-    source = Path(cs.__file__).read_text()
+    with pytest.raises(CredentialError, match="no way to open the vault"):
+        vs.Store(home).get_credential(SYS)         # the variable is set, and ignored
+    source = "".join(path.read_text() for path in sorted(Path(vs.__file__).parent.glob("*.py")))
     # The one exception: the systemd-creds provider reads the folder $CREDENTIALS_DIRECTORY of a unit.
-    folder = inspect.getsource(cs.SystemdCredsProvider._folder)
+    folder = inspect.getsource(providers.SystemdCredsProvider._folder)
     assert folder in source and '.get("CREDENTIALS_DIRECTORY")' in folder
     source = source.replace(folder, "")
     assert not any(call in source for call in ("os.environ", "import environ", "getenv", "import os"))
 
 
 def test_new_passphrase_is_typed_twice(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cs, "_tty", lambda: True)
+    monkeypatch.setattr(terminal, "tty", lambda: True)
     typed = iter(["abc", "xyz"])
     monkeypatch.setattr(getpass, "getpass", lambda *a: next(typed))
-    with pytest.raises(cs.CredentialError, match="do not match"):
-        cs._prompt_new_passphrase()
+    with pytest.raises(CredentialError, match="do not match"):
+        terminal.prompt_new_passphrase()
     typed = iter(["abc", "abc"])
-    assert cs._prompt_new_passphrase() == "abc"
+    assert terminal.prompt_new_passphrase() == "abc"
 
 
 # -- clone keys ------------------------------------------------------------------------------
@@ -605,30 +602,30 @@ def mode_works(folder: Path) -> bool:
 
 def test_self_enrolment_with_the_passphrase(home: Path) -> None:
     put(home, SYS, token="t")
-    name, fp, approved = cs.Store(home, PW).enrol("laptop", None)
+    name, fp, approved = vs.Store(home, PW).enrol("laptop", None)
     assert (name, approved) == ("laptop", True) and fp.startswith("SHA256:")
     key = home / "clone.laptop.key"
     assert key.read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----")
     if mode_works(home):
         assert key.stat().st_mode & 0o777 == 0o600
     assert {"clone.*.key", "access.log"} <= set((home / ".gitignore").read_text().splitlines())
-    store = cs.Store(home)                                  # no passphrase any more
+    store = vs.Store(home)                                  # no passphrase any more
     assert dict(store.get_credential(SYS).secrets()) == {"token": "t"}
     assert store.method == "clone-key:laptop:plain"
 
 
 def test_a_request_is_approved_in_a_trusted_clone(home: Path, tmp_path: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("trusted", None)
+    vs.Store(home, PW).enrol("trusted", None)
     new = clone(home, tmp_path / "new")
-    name, fp, approved = cs.Store(new).enrol(None, None)   # no passphrase: a request
+    name, fp, approved = vs.Store(new).enrol(None, None)   # no passphrase: a request
     assert not approved and re.fullmatch(r"auto-.*-\d{8}(-\d+)?", name)
-    with pytest.raises(cs.NoWayToOpen):
-        cs.Store(new).get_credential(SYS)
+    with pytest.raises(NoWayToOpen):
+        vs.Store(new).get_credential(SYS)
     pull(new, home)
-    assert cs.Store(home).approve_enrol(name) == fp               # the fingerprints match
+    assert vs.Store(home).approve_enrol(name) == fp               # the fingerprints match
     pull(home, new)
-    assert dict(cs.Store(new).get_credential(SYS).secrets()) == {"token": "t"}
+    assert dict(vs.Store(new).get_credential(SYS).secrets()) == {"token": "t"}
 
 
 def git(cwd: Path, *args: str) -> None:
@@ -637,93 +634,94 @@ def git(cwd: Path, *args: str) -> None:
 
 
 def test_a_request_has_an_inf_file_that_approve_shows(home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cs, "_git", lambda *a: "")         # tmp_path is in this repository
-    cs.Store(home, PW).enrol("trusted", None)
+    monkeypatch.setattr(gitcmd, "output", lambda *a: "")         # tmp_path is in this repository
+    vs.Store(home, PW).enrol("trusted", None)
     new = clone(home, tmp_path / "new")
-    name, fp, _ = cs.Store(new).enrol("req", None)
+    name, fp, _ = vs.Store(new).enrol("req", None)
     info = (new / "recipients" / "req.inf").read_text()
     assert info.startswith(f"[clone]\nname = req\ncreated = ")
     assert f"fingerprint = {fp}\n" in info and "computer = " in info and "os = " in info
     assert "clone_path" not in info and "repository" not in info   # no git repository: no value
     pull(new, home)
     capsys.readouterr()
-    assert cs.main(["--vault-home", str(home), "approve-enrol", "req"]) == 0
+    assert cli.main(["--vault-home", str(home), "approve-enrol", "req"]) == 0
     assert capsys.readouterr().out.startswith(f"approved req\n{info}fingerprint\t{fp}\n")
 
 
 def test_generated_names_fit_and_do_not_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
-    info = {"computer": "DESKTOP-ABCDEFG12345-WORKSTATION", "user": "Nestor",
+    info = {"computer": "DESKTOP-ABCDEFG12345-WORKSTATION", "user": "Tester",
             "repository": "git@github.com:o/my_repo.git"}
-    name = cs._auto_name(info, lambda n: False)
-    assert re.fullmatch(r"auto-desktopabcdefg12345work-nestor-\d{8}", name)   # no part of the repository
-    assert len(name) - len("auto-") - len("-yyyymmdd") == cs.ID_LIMIT   # auto- and the date do not count
-    assert cs._auto_name(info, lambda n: n in (name, name + "-2")) == name + "-3"
-    assert re.fullmatch(r"auto-pc-\d{8}", cs._auto_name({"computer": "PC", "user": "?"}, lambda n: False))
-    assert cs._fit(["a" * 20, "bb", "c" * 20], 30) == ["a" * 13, "bb", "c" * 13]
+    name = clone_info.auto_name(info, lambda n: False)
+    assert re.fullmatch(r"auto-desktopabcdefg12345work-tester-\d{8}", name)   # no part of the repository
+    assert len(name) - len("auto-") - len("-yyyymmdd") == clone_info.ID_LIMIT   # auto- and the date do not count
+    assert clone_info.auto_name(info, lambda n: n in (name, name + "-2")) == name + "-3"
+    assert re.fullmatch(r"auto-pc-\d{8}", clone_info.auto_name({"computer": "PC", "user": "?"}, lambda n: False))
+    assert clone_info.fit(["a" * 20, "bb", "c" * 20], 30) == ["a" * 13, "bb", "c" * 13]
 
 
-def test_the_root_repository_is_the_top_superproject(tmp_path: Path) -> None:
+def test_the_root_repository_is_the_top_superproject(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")     # no url.<base>.insteadOf of the user
     vault = tmp_path / "vault-src"
     vault.mkdir()
     git(vault, "init", "-q")
     git(vault, "remote", "add", "origin", "https://u:secret@github.com/o/vault.git")
     git(vault, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
-    assert cs._clone_info(vault)["repository"] == "https://github.com/o/vault.git"   # no credentials
+    assert clone_info.clone_info(vault)["repository"] == "https://github.com/o/vault.git"   # no credentials
     root = tmp_path / "root"
     root.mkdir()
     git(root, "init", "-q")
     git(root, "remote", "add", "upstream", "https://github.com/o/root.git")
     git(root, "submodule", "add", "-q", str(vault), "vault-home")
-    info = cs._clone_info(root / "vault-home")
+    info = clone_info.clone_info(root / "vault-home")
     assert Path(info["clone_path"]).resolve() == root.resolve()
     assert info["repository"] == "https://github.com/o/root.git"
-    assert "root" not in cs._auto_name(info, lambda n: False)
+    assert "root" not in clone_info.auto_name(info, lambda n: False)
 
 
 def test_a_recipient_name_of_another_clone_is_refused(home: Path, tmp_path: Path) -> None:
-    cs.Store(home, PW).enrol("taken", None)
-    with pytest.raises(cs.CredentialError, match="is taken"):
-        cs.Store(clone(home, tmp_path / "other")).enrol("taken", None)
-    with pytest.raises(cs.CredentialError, match="not valid"):
-        cs.Store(home).enrol("../x", None)
+    vs.Store(home, PW).enrol("taken", None)
+    with pytest.raises(CredentialError, match="is taken"):
+        vs.Store(clone(home, tmp_path / "other")).enrol("taken", None)
+    with pytest.raises(CredentialError, match="not valid"):
+        vs.Store(home).enrol("../x", None)
 
 
 def test_enrol_cli_tells_if_the_keyring_was_used(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(cs, "_tty", lambda: False)
-    assert cs.main(["--vault-home", str(home), "enrol", "plain"]) == 0
+    monkeypatch.setattr(terminal, "tty", lambda: False)
+    assert cli.main(["--vault-home", str(home), "enrol", "plain"]) == 0
     assert "key\tplain, not encrypted: no keyring was used" in capsys.readouterr().out
     provider = FakeProvider()
-    monkeypatch.setattr(cs, "PROVIDERS", [provider])
-    assert cs.main(["--vault-home", str(home), "enrol", "kept"]) == 0
+    monkeypatch.setattr(providers, "PROVIDERS", [provider])
+    assert cli.main(["--vault-home", str(home), "enrol", "kept"]) == 0
     assert "key\tencrypted, key passphrase in fake" in capsys.readouterr().out
     assert provider.entries
 
 
 def test_enrol_again_reuses_the_key(home: Path) -> None:
-    first = cs.Store(home).enrol("x", None)
-    assert cs.Store(home, PW).enrol("x", None) == ("x", first[1], True)
+    first = vs.Store(home).enrol("x", None)
+    assert vs.Store(home, PW).enrol("x", None) == ("x", first[1], True)
 
 
 def test_one_clone_can_have_more_key_pairs(home: Path) -> None:
-    cs.Store(home, PW).enrol("win", None)
-    cs.Store(home, PW).enrol("wsl", None)
+    vs.Store(home, PW).enrol("win", None)
+    vs.Store(home, PW).enrol("wsl", None)
     (home / "clone.win.key").write_text("not a key")       # e.g. the other OS cannot read it
-    store = cs.Store(home)
+    store = vs.Store(home)
     store.set_system(SYS, secrets={"k": "v"})
     assert store.method == "clone-key:wsl:plain"
 
 
 def test_a_provider_keeps_the_key_passphrase(home: Path, fake: FakeProvider) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("kr")                         # "auto": the first available provider
+    vs.Store(home, PW).enrol("kr")                         # "auto": the first available provider
     key = (home / "clone.kr.key").read_bytes()
     assert key.startswith(b"credstore-provider: fake\n-----BEGIN ENCRYPTED PRIVATE KEY-----")
     assert list(fake.entries) == ["kr"]
-    store = cs.Store(home)
+    store = vs.Store(home)
     assert dict(store.get_credential(SYS).secrets()) == {"token": "t"} and store.method == "clone-key:kr:fake"
     fake.entries.clear()
-    with pytest.raises(cs.NoWayToOpen, match="Skipped keys: kr: provider 'fake' has no key passphrase"):
-        cs.Store(home).get_credential(SYS)
+    with pytest.raises(NoWayToOpen, match="Skipped keys: kr: provider 'fake' has no key passphrase"):
+        vs.Store(home).get_credential(SYS)
 
 
 class FakeSystemdCreds:
@@ -742,8 +740,8 @@ class FakeSystemdCreds:
         Path(argv[-1]).write_bytes(data)
         return 0, b""
 
-    def writer(self) -> cs.SystemdCredsProvider:
-        return cs.SystemdCredsProvider(environ={}, encrypted=self.encrypted, run=self.run)
+    def writer(self) -> providers.SystemdCredsProvider:
+        return providers.SystemdCredsProvider(environ={}, encrypted=self.encrypted, run=self.run)
 
     def start_unit(self, credential: str) -> dict[str, str]:
         """LoadCredentialEncrypted=<credential>: the decrypted file in $CREDENTIALS_DIRECTORY."""
@@ -756,7 +754,7 @@ def test_systemd_creds_provider_writes_and_reads_the_key_passphrase(
         home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     put(home, SYS, token="t")
     creds = FakeSystemdCreds(tmp_path)
-    name, _, approved = cs.Store(home, recipient="vk", access_log=False).enrol("vk", creds.writer())
+    name, _, approved = vs.Store(home, recipient="vk", access_log=False).enrol("vk", creds.writer())
     assert (name, approved) == ("vk", False)                       # a request: the store opens no other key
     key = (home / "clone.vk.key").read_bytes()
     assert key.startswith(b"credstore-provider: systemd-creds\n-----BEGIN ENCRYPTED PRIVATE KEY-----")
@@ -764,68 +762,68 @@ def test_systemd_creds_provider_writes_and_reads_the_key_passphrase(
                             "--name=credstore.vk", "-", str(creds.encrypted / "credstore.vk.cred")]]
     if mode_works(tmp_path):
         assert (creds.encrypted / "credstore.vk.cred").stat().st_mode & 0o777 == 0o600
-    cs.Store(home, PW).approve_enrol("vk")
+    vs.Store(home, PW).approve_enrol("vk")
 
-    reader = cs.SystemdCredsProvider(environ=creds.start_unit("credstore.vk"))
-    monkeypatch.setattr(cs, "PROVIDERS", [reader])
+    reader = providers.SystemdCredsProvider(environ=creds.start_unit("credstore.vk"))
+    monkeypatch.setattr(providers, "PROVIDERS", [reader])
     assert reader.available() and not reader.automatic and reader.list() == []
-    store = cs.Store(home, recipient="vk", access_log=False)
+    store = vs.Store(home, recipient="vk", access_log=False)
     assert dict(store.get_credential(SYS).secrets()) == {"token": "t"}
     assert store.method == "clone-key:vk:systemd-creds"
 
 
 def test_systemd_creds_names_come_only_from_the_recipient(tmp_path: Path) -> None:
-    provider = cs.SystemdCredsProvider(environ={}, encrypted=tmp_path)
-    assert cs.SystemdCredsProvider.credential("vaultkeeper-nuc") == "credstore.vaultkeeper-nuc"
-    assert cs._check_name("credstore.vaultkeeper-nuc", "credential")      # "." is a valid name character
-    assert provider.encrypted_file("vaultkeeper-nuc") == tmp_path / "credstore.vaultkeeper-nuc.cred"
-    assert cs.SystemdCredsProvider().encrypted_file("x") == Path("/etc/credstore.encrypted/credstore.x.cred")
+    provider = providers.SystemdCredsProvider(environ={}, encrypted=tmp_path)
+    assert providers.SystemdCredsProvider.credential("service-host1") == "credstore.service-host1"
+    assert model.check_name("credstore.service-host1", "credential")      # "." is a valid name character
+    assert provider.encrypted_file("service-host1") == tmp_path / "credstore.service-host1.cred"
+    assert providers.SystemdCredsProvider().encrypted_file("x") == Path("/etc/credstore.encrypted/credstore.x.cred")
     assert provider.line() == "systemd-creds"
-    with pytest.raises(cs.CredentialError, match="recipient name"):
+    with pytest.raises(CredentialError, match="recipient name"):
         provider.encrypted_file("../x")
 
 
 def test_a_second_vault_reuses_the_systemd_credential(home: Path, tmp_path: Path,
                                                       monkeypatch: pytest.MonkeyPatch) -> None:
     other = tmp_path / "other-vault"
-    cs.Store(other, PW).create_vault()
+    vs.Store(other, PW).create_vault()
     put(home, SYS, token="t")
     creds = FakeSystemdCreds(tmp_path)
-    cs.Store(home, recipient="vk").enrol("vk", creds.writer())
+    vs.Store(home, recipient="vk").enrol("vk", creds.writer())
     sealed = (creds.encrypted / "credstore.vk.cred").read_bytes()
-    cs.Store(other, recipient="vk").enrol("vk", creds.writer())
+    vs.Store(other, recipient="vk").enrol("vk", creds.writer())
     assert [c[1] for c in creds.calls] == ["encrypt", "decrypt"]          # no second encrypt
     assert creds.calls[1] == ["systemd-creds", "decrypt", "--name=credstore.vk",
                               str(creds.encrypted / "credstore.vk.cred"), "-"]
     assert (creds.encrypted / "credstore.vk.cred").read_bytes() == sealed
     for vault in (home, other):
-        cs.Store(vault, PW).approve_enrol("vk")
-    monkeypatch.setattr(cs, "PROVIDERS", [cs.SystemdCredsProvider(environ=creds.start_unit("credstore.vk"))])
-    assert dict(cs.Store(home, recipient="vk").get_credential(SYS).secrets()) == {"token": "t"}
-    cs.Store(other, recipient="vk").open()                              # one credential opens both key files
+        vs.Store(vault, PW).approve_enrol("vk")
+    monkeypatch.setattr(providers, "PROVIDERS", [providers.SystemdCredsProvider(environ=creds.start_unit("credstore.vk"))])
+    assert dict(vs.Store(home, recipient="vk").get_credential(SYS).secrets()) == {"token": "t"}
+    vs.Store(other, recipient="vk").open()                              # one credential opens both key files
 
 
 def test_a_failed_systemd_creds_decrypt_writes_no_key(home: Path, tmp_path: Path) -> None:
     folder = tmp_path / "credstore.encrypted"
     folder.mkdir()
     (folder / "credstore.vk.cred").write_bytes(b"sealed")
-    writer = cs.SystemdCredsProvider(environ={}, encrypted=folder, run=lambda argv, data: (1, b""))
-    with pytest.raises(cs.CredentialError, match="decrypt .* exit code 1"):
-        cs.Store(home, recipient="vk").enrol("vk", writer)
+    writer = providers.SystemdCredsProvider(environ={}, encrypted=folder, run=lambda argv, data: (1, b""))
+    with pytest.raises(CredentialError, match="decrypt .* exit code 1"):
+        vs.Store(home, recipient="vk").enrol("vk", writer)
     assert not (home / "clone.vk.key").exists() and (folder / "credstore.vk.cred").read_bytes() == b"sealed"
 
 
 def test_systemd_creds_provider_outside_a_unit(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     creds = FakeSystemdCreds(tmp_path)
     writer = creds.writer()
-    cs.Store(home, recipient="vk").enrol("vk", writer)
-    cs.Store(home, PW).approve_enrol("vk")
-    reader = cs.SystemdCredsProvider(environ={})
-    monkeypatch.setattr(cs, "PROVIDERS", [reader])
+    vs.Store(home, recipient="vk").enrol("vk", writer)
+    vs.Store(home, PW).approve_enrol("vk")
+    reader = providers.SystemdCredsProvider(environ={})
+    monkeypatch.setattr(providers, "PROVIDERS", [reader])
     assert not reader.available()
-    with pytest.raises(cs.NoWayToOpen, match="vk: provider 'systemd-creds' is not available"):
-        cs.Store(home).get_credential(SYS)
-    with pytest.raises(cs.CredentialError, match="exists already"):   # never overwrite a sealed passphrase
+    with pytest.raises(NoWayToOpen, match="vk: provider 'systemd-creds' is not available"):
+        vs.Store(home).get_credential(SYS)
+    with pytest.raises(CredentialError, match="exists already"):   # never overwrite a sealed passphrase
         writer.set("vk", "other")
 
 
@@ -833,53 +831,53 @@ def test_systemd_creds_provider_reads_an_old_provider_line_with_a_credential(
         home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     put(home, SYS, token="t")
     creds = FakeSystemdCreds(tmp_path)
-    cs.Store(home, recipient="vk").enrol("vk", creds.writer())
-    cs.Store(home, PW).approve_enrol("vk")
+    vs.Store(home, recipient="vk").enrol("vk", creds.writer())
+    vs.Store(home, PW).approve_enrol("vk")
     key = home / "clone.vk.key"
     key.write_bytes(key.read_bytes().replace(b"systemd-creds\n", b"systemd-creds old-cred\n", 1))
     environ = creds.start_unit("credstore.vk")
     (creds.unit / "old-cred").write_bytes((creds.unit / "credstore.vk").read_bytes())
     (creds.unit / "credstore.vk").unlink()
-    monkeypatch.setattr(cs, "PROVIDERS", [cs.SystemdCredsProvider(environ=environ)])
-    assert dict(cs.Store(home).get_credential(SYS).secrets()) == {"token": "t"}
+    monkeypatch.setattr(providers, "PROVIDERS", [providers.SystemdCredsProvider(environ=environ)])
+    assert dict(vs.Store(home).get_credential(SYS).secrets()) == {"token": "t"}
     key.write_bytes(key.read_bytes().replace(b"systemd-creds old-cred", b"systemd-creds ../x", 1))
-    with pytest.raises(cs.NoWayToOpen, match="credential name"):
-        cs.Store(home).get_credential(SYS)
+    with pytest.raises(NoWayToOpen, match="credential name"):
+        vs.Store(home).get_credential(SYS)
 
 
 def test_a_failed_systemd_creds_encrypt_writes_no_key(home: Path, tmp_path: Path) -> None:
     folder = tmp_path / "credstore.encrypted"
-    writer = cs.SystemdCredsProvider(environ={}, encrypted=folder, run=lambda argv, data: (1, b""))
-    with pytest.raises(cs.CredentialError, match="exit code 1"):
-        cs.Store(home, recipient="vk").enrol("vk", writer)
+    writer = providers.SystemdCredsProvider(environ={}, encrypted=folder, run=lambda argv, data: (1, b""))
+    with pytest.raises(CredentialError, match="exit code 1"):
+        vs.Store(home, recipient="vk").enrol("vk", writer)
     assert not (home / "clone.vk.key").exists() and not (folder / "credstore.vk.cred").exists()
 
 
 def test_the_keyring_provider_takes_no_argument(home: Path, fake: FakeProvider) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("kr")
+    vs.Store(home, PW).enrol("kr")
     key = home / "clone.kr.key"
     key.write_bytes(key.read_bytes().replace(b"credstore-provider: fake", b"credstore-provider: fake extra", 1))
-    with pytest.raises(cs.NoWayToOpen, match="takes no argument"):
-        cs.Store(home).get_credential(SYS)
+    with pytest.raises(NoWayToOpen, match="takes no argument"):
+        vs.Store(home).get_credential(SYS)
 
 
 def test_a_second_vault_reuses_the_provider_entry(home: Path, tmp_path: Path, fake: FakeProvider) -> None:
     other = tmp_path / "other-vault"
-    cs.Store(other, PW).create_vault()
+    vs.Store(other, PW).create_vault()
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("kr")
+    vs.Store(home, PW).enrol("kr")
     first = fake.entries["kr"]
-    cs.Store(other, PW).enrol("kr")
+    vs.Store(other, PW).enrol("kr")
     assert fake.entries == {"kr": first}                       # reused, not replaced
     assert (other / "clone.kr.key").read_bytes().startswith(b"credstore-provider: fake\n")
-    assert dict(cs.Store(home).get_credential(SYS).secrets()) == {"token": "t"}   # the first key still opens
-    cs.Store(other).open()
+    assert dict(vs.Store(home).get_credential(SYS).secrets()) == {"token": "t"}   # the first key still opens
+    vs.Store(other).open()
 
 
 def test_enrol_without_an_entry_stores_a_new_key_passphrase(home: Path, fake: FakeProvider) -> None:
-    cs.Store(home, PW).enrol("a")
-    cs.Store(home, PW).enrol("b")
+    vs.Store(home, PW).enrol("a")
+    vs.Store(home, PW).enrol("b")
     assert sorted(fake.entries) == ["a", "b"] and fake.entries["a"] != fake.entries["b"]
     assert len(base64.b64decode(fake.entries["a"])) == 32
 
@@ -893,38 +891,38 @@ def test_the_keyring_provider_reuses_the_stored_entry(monkeypatch: pytest.Monkey
     keyring = ModuleType("keyring")
     setattr(keyring, "get_password", get_password)
     monkeypatch.setitem(sys.modules, "keyring", keyring)
-    assert cs.KeyringProvider().stored_passphrase("kr") == "stored"
+    assert providers.KeyringProvider().stored_passphrase("kr") == "stored"
     assert calls == [("credstore", "kr")]
 
 
 def test_enrol_provider_option(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(cs, "_tty", lambda: False)
+    monkeypatch.setattr(terminal, "tty", lambda: False)
     creds = FakeSystemdCreds(tmp_path)
     fake = FakeProvider()
     fake.name = "keyring"
-    monkeypatch.setattr(cs, "PROVIDERS", [fake, creds.writer()])
-    monkeypatch.setattr(cs.SystemdCredsProvider, "can_write", lambda self: False)
-    assert cs.main(["--vault-home", str(home), "enrol", "vk", "--provider", "systemd-creds"]) == 1
+    monkeypatch.setattr(providers, "PROVIDERS", [fake, creds.writer()])
+    monkeypatch.setattr(providers.SystemdCredsProvider, "can_write", lambda self: False)
+    assert cli.main(["--vault-home", str(home), "enrol", "vk", "--provider", "systemd-creds"]) == 1
     assert "run enrol as root" in capsys.readouterr().err and not (home / "clone.vk.key").exists()
-    monkeypatch.setattr(cs.SystemdCredsProvider, "can_write", lambda self: True)
-    assert cs.main(["--vault-home", str(home), "enrol", "vk", "--provider", "systemd-creds"]) == 0
+    monkeypatch.setattr(providers.SystemdCredsProvider, "can_write", lambda self: True)
+    assert cli.main(["--vault-home", str(home), "enrol", "vk", "--provider", "systemd-creds"]) == 0
     assert "key\tencrypted, key passphrase in systemd-creds" in capsys.readouterr().out
     assert (home / "clone.vk.key").read_bytes().startswith(b"credstore-provider: systemd-creds\n")
     assert (creds.encrypted / "credstore.vk.cred").is_file() and fake.entries == {}
-    assert cs.main(["--vault-home", str(home), "enrol", "pl", "--provider", "none"]) == 0
+    assert cli.main(["--vault-home", str(home), "enrol", "pl", "--provider", "none"]) == 0
     assert (home / "clone.pl.key").read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----")
-    assert cs.main(["--vault-home", str(home), "enrol", "kr", "--provider", "keyring"]) == 0
+    assert cli.main(["--vault-home", str(home), "enrol", "kr", "--provider", "keyring"]) == 0
     assert list(fake.entries) == ["kr"]
-    assert cs.main(["--vault-home", str(home), "enrol", "au"]) == 0          # auto: the automatic provider
+    assert cli.main(["--vault-home", str(home), "enrol", "au"]) == 0          # auto: the automatic provider
     assert sorted(fake.entries) == ["au", "kr"]
     with pytest.raises(SystemExit):
-        cs.main(["--vault-home", str(home), "enrol", "x", "--provider", "other"])
+        cli.main(["--vault-home", str(home), "enrol", "x", "--provider", "other"])
 
 
 def test_enrol_provider_option_in_a_terminal_asks_no_provider_question(
         home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cs, "_tty", lambda: True)
+    monkeypatch.setattr(terminal, "tty", lambda: True)
     monkeypatch.setattr(getpass, "getpass", lambda prompt: "")
     asked: list[str] = []
 
@@ -933,53 +931,53 @@ def test_enrol_provider_option_in_a_terminal_asks_no_provider_question(
         return ""
     monkeypatch.setattr("builtins.input", answer)
     fake = FakeProvider()
-    monkeypatch.setattr(cs, "PROVIDERS", [fake])
-    assert cs.main(["--vault-home", str(home), "enrol", "pl", "--provider", "none"]) == 0
+    monkeypatch.setattr(providers, "PROVIDERS", [fake])
+    assert cli.main(["--vault-home", str(home), "enrol", "pl", "--provider", "none"]) == 0
     assert asked == [] and fake.entries == {}
-    assert cs.main(["--vault-home", str(home), "enrol", "kr"]) == 0
+    assert cli.main(["--vault-home", str(home), "enrol", "kr"]) == 0
     assert asked == ["Keep the key passphrase in fake? [Y/n] "]
     assert list(fake.entries) == ["kr"]
 
 
 def test_enrol_auto_never_selects_systemd_creds(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "credentials").mkdir()
-    monkeypatch.setattr(cs, "PROVIDERS", [cs.SystemdCredsProvider(environ={"CREDENTIALS_DIRECTORY": str(tmp_path / "credentials")})])
-    cs.Store(home, PW).enrol("auto-one")
+    monkeypatch.setattr(providers, "PROVIDERS", [providers.SystemdCredsProvider(environ={"CREDENTIALS_DIRECTORY": str(tmp_path / "credentials")})])
+    vs.Store(home, PW).enrol("auto-one")
     assert (home / "clone.auto-one.key").read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----")
 
 
 def test_the_recipient_selects_one_clone_key(home: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("a", None)
-    cs.Store(home, PW).enrol("b", None)
-    store = cs.Store(home, recipient="b")
+    vs.Store(home, PW).enrol("a", None)
+    vs.Store(home, PW).enrol("b", None)
+    store = vs.Store(home, recipient="b")
     assert dict(store.get_credential(SYS).secrets()) == {"token": "t"} and store.method == "clone-key:b:plain"
-    with pytest.raises(cs.NoWayToOpen):
-        cs.Store(home, recipient="c").get_credential(SYS)      # the other keys are not tried
-    with pytest.raises(cs.CredentialError, match="recipient name"):
-        cs.Store(home, recipient="../a")
+    with pytest.raises(NoWayToOpen):
+        vs.Store(home, recipient="c").get_credential(SYS)      # the other keys are not tried
+    with pytest.raises(CredentialError, match="recipient name"):
+        vs.Store(home, recipient="../a")
 
 
 def test_without_the_access_log_no_line_is_written(home: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("a", None)
+    vs.Store(home, PW).enrol("a", None)
     log = home / "access.log"
     before = log.read_text()
-    store = cs.Store(home, access_log=False)
+    store = vs.Store(home, access_log=False)
     store.get_credential(SYS)
     store.get_secret(SYS, "token")
-    with pytest.raises(cs.NoWayToOpen):
-        cs.Store(home, recipient="none", access_log=False).get_credential(SYS)   # no open-failed line
+    with pytest.raises(NoWayToOpen):
+        vs.Store(home, recipient="none", access_log=False).get_credential(SYS)   # no open-failed line
     assert log.read_text() == before
-    cs.Store(home).get_credential(SYS)
+    vs.Store(home).get_credential(SYS)
     assert log.read_text() != before                              # the default writes the log
 
 
 def test_list_and_delete_keyring_secrets(home: Path, fake: FakeProvider) -> None:
-    cs.Store(home, PW).enrol("one")
-    cs.Store(home, PW).enrol("two")
+    vs.Store(home, PW).enrol("one")
+    vs.Store(home, PW).enrol("two")
     fake.set("stale", "x")
-    store = cs.Store(home)
+    store = vs.Store(home)
     assert store.list_keyring_secrets() == [("fake", "one"), ("fake", "stale"), ("fake", "two")]
     assert store.delete_keyring_secrets(["one"]) == [("fake", "one")]
     assert not (home / "clone.one.key").exists()            # it cannot open any more
@@ -990,83 +988,83 @@ def test_list_and_delete_keyring_secrets(home: Path, fake: FakeProvider) -> None
 
 def test_unenrol_and_rotate_master_key_rotates_and_locks_the_clone_out(home: Path, tmp_path: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("keep", None)
+    vs.Store(home, PW).enrol("keep", None)
     lost = clone(home, tmp_path / "lost")
-    name = cs.Store(lost).enrol("lost", None)[0]
+    name = vs.Store(lost).enrol("lost", None)[0]
     pull(lost, home)
-    cs.Store(home).approve_enrol(name)
+    vs.Store(home).approve_enrol(name)
     pull(home, lost)
-    assert cs.Store(lost).get_credential(SYS)
-    with pytest.raises(cs.CredentialError, match="needs the master passphrase"):
-        cs.Store(home).unenrol_and_rotate_master_key("lost")
+    assert vs.Store(lost).get_credential(SYS)
+    with pytest.raises(CredentialError, match="needs the master passphrase"):
+        vs.Store(home).unenrol_and_rotate_master_key("lost")
     assert (home / "recipients" / "lost.pub").exists()     # nothing deleted before the check
     old_master = master_key(home)
-    cs.Store(home, PW).unenrol_and_rotate_master_key("lost")
+    vs.Store(home, PW).unenrol_and_rotate_master_key("lost")
     assert not list((home / "recipients").glob("lost.*")) and master_key(home) != old_master
     pull(home, lost)
-    with pytest.raises(cs.NoWayToOpen):
-        cs.Store(lost).get_credential(SYS)
-    assert cs.Store(home).get_credential(SYS)
+    with pytest.raises(NoWayToOpen):
+        vs.Store(lost).get_credential(SYS)
+    assert vs.Store(home).get_credential(SYS)
 
 
 def test_unenrol_this_clone_keeps_the_master_key_and_the_private_key(home: Path, tmp_path: Path) -> None:
     put(home, SYS, token="t")
-    cs.Store(home, PW).enrol("keep", None)
+    vs.Store(home, PW).enrol("keep", None)
     gone = clone(home, tmp_path / "gone")
-    cs.Store(gone).enrol("gone", None)
+    vs.Store(gone).enrol("gone", None)
     pull(gone, home)
-    cs.Store(home).approve_enrol("gone")
+    vs.Store(home).approve_enrol("gone")
     pull(home, gone)
     old_master = master_key(home)
-    assert cs.Store(gone).unenrol() == "gone"              # no name: the recipient of this clone
+    assert vs.Store(gone).unenrol() == "gone"              # no name: the recipient of this clone
     assert not list((gone / "recipients").glob("gone.*"))
     assert (gone / "clone.gone.key").exists() and master_key(gone) == old_master
     assert log_lines(gone)[-1][1:4] == ["unenrol", "main", '"gone"']
-    with pytest.raises(cs.NoWayToOpen):
-        cs.Store(gone).get_credential(SYS)
+    with pytest.raises(NoWayToOpen):
+        vs.Store(gone).get_credential(SYS)
     pull(gone, home)
-    assert cs.Store(home).get_credential(SYS)             # the other clones are not changed
+    assert vs.Store(home).get_credential(SYS)             # the other clones are not changed
 
 
 def test_unenrol_another_clone_and_a_request(home: Path, tmp_path: Path) -> None:
-    cs.Store(home, PW).enrol("trusted", None)
+    vs.Store(home, PW).enrol("trusted", None)
     other = clone(home, tmp_path / "other")
-    cs.Store(other).enrol("req", None)                     # a request: only .pub and .inf
+    vs.Store(other).enrol("req", None)                     # a request: only .pub and .inf
     pull(other, home)
-    assert cs.Store(home).unenrol("req") == "req"
+    assert vs.Store(home).unenrol("req") == "req"
     assert not list((home / "recipients").glob("req.*"))
     assert (home / "recipients" / "trusted.master.enc").exists()
-    with pytest.raises(cs.CredentialError, match="unknown recipient 'req'"):
-        cs.Store(home).unenrol("req")
+    with pytest.raises(CredentialError, match="unknown recipient 'req'"):
+        vs.Store(home).unenrol("req")
 
 
 def test_unenrol_without_a_name_needs_exactly_one_own_recipient(home: Path) -> None:
-    with pytest.raises(cs.CredentialError, match="no recipient"):
-        cs.Store(home).unenrol()
-    cs.Store(home, PW).enrol("a", None)
-    cs.Store(home, PW).enrol("b", None)
-    with pytest.raises(cs.CredentialError, match="more than one recipient.*a, b; give a name"):
-        cs.Store(home).unenrol()
+    with pytest.raises(CredentialError, match="no recipient"):
+        vs.Store(home).unenrol()
+    vs.Store(home, PW).enrol("a", None)
+    vs.Store(home, PW).enrol("b", None)
+    with pytest.raises(CredentialError, match="more than one recipient.*a, b; give a name"):
+        vs.Store(home).unenrol()
 
 
 def test_delete_private_clone_key_only_after_unenrol(home: Path, fake: FakeProvider) -> None:
-    cs.Store(home, PW).enrol("c")
-    with pytest.raises(cs.CredentialError, match="'c' is still enrolled .*c.pub, c.master.enc"):
-        cs.Store(home).delete_private_clone_key()
-    cs.Store(home).unenrol()
+    vs.Store(home, PW).enrol("c")
+    with pytest.raises(CredentialError, match="'c' is still enrolled .*c.pub, c.master.enc"):
+        vs.Store(home).delete_private_clone_key()
+    vs.Store(home).unenrol()
     entry = fake.entries["c"]
-    assert cs.Store(home).delete_private_clone_key() == "c"
+    assert vs.Store(home).delete_private_clone_key() == "c"
     assert not (home / "clone.c.key").exists() and fake.entries == {"c": entry}   # other vaults can use the entry
     assert log_lines(home)[-1][1:6] == ["delete-private-clone-key", "main", '"c"', "", "fake"]
-    with pytest.raises(cs.CredentialError, match="no private clone key"):
-        cs.Store(home).delete_private_clone_key()
+    with pytest.raises(CredentialError, match="no private clone key"):
+        vs.Store(home).delete_private_clone_key()
 
 
 def test_delete_private_clone_key_waits_for_the_push(tmp_path: Path) -> None:
     remote, home = tmp_path / "remote.git", tmp_path / "vault"
     git(tmp_path, "init", "-q", "--bare", str(remote))
-    cs.Store(home, PW).create_vault()
-    cs.Store(home, PW).enrol("c", None)
+    vs.Store(home, PW).create_vault()
+    vs.Store(home, PW).enrol("c", None)
     def commit() -> None:
         git(home, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-am", "x")
 
@@ -1075,25 +1073,25 @@ def test_delete_private_clone_key_waits_for_the_push(tmp_path: Path) -> None:
     commit()
     git(home, "remote", "add", "origin", str(remote))
     git(home, "push", "-q", "-u", "origin", "main")
-    cs.Store(home).unenrol()
+    vs.Store(home).unenrol()
     commit()
-    with pytest.raises(cs.CredentialError, match="still enrolled .*recipients/c.pub"):
-        cs.Store(home).delete_private_clone_key()        # committed, not pushed
+    with pytest.raises(CredentialError, match="still enrolled .*recipients/c.pub"):
+        vs.Store(home).delete_private_clone_key()        # committed, not pushed
     git(home, "push", "-q")
-    assert cs.Store(home).delete_private_clone_key() == "c"
+    assert vs.Store(home).delete_private_clone_key() == "c"
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
 def test_openssl_opens_the_wrapped_master_key_with_a_clone_key(home: Path) -> None:
-    cs.Store(home, PW).enrol("c", None)
+    vs.Store(home, PW).enrol("c", None)
     key = subprocess.run(["openssl", "pkeyutl", "-decrypt", "-inkey", str(home / "clone.c.key"),
                           "-in", str(home / "recipients" / "c.master.enc"),
                           "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256",
                           "-pkeyopt", "rsa_mgf1_md:sha256"], check=True, capture_output=True).stdout
-    assert key.decode() == cs.Store(home)._load_key()
+    assert key.decode() == vs.Store(home)._load_key()
     der = subprocess.run(["openssl", "pkey", "-pubin", "-in", str(home / "recipients" / "c.pub"),
                           "-outform", "DER"], check=True, capture_output=True).stdout
-    assert cs.fingerprint((home / "recipients" / "c.pub").read_bytes()) == \
+    assert crypto.fingerprint((home / "recipients" / "c.pub").read_bytes()) == \
         "SHA256:" + base64.b64encode(hashlib.sha256(der).digest()).decode().rstrip("=")
 
 
@@ -1102,7 +1100,7 @@ def two(home: Path) -> Path:
     """A vault with two systems and an enrolled clone."""
     put(home, SYS, token="t")
     put(home, "jira", password="p")
-    cs.Store(home, PW).enrol("main", None)
+    vs.Store(home, PW).enrol("main", None)
     return home
 
 
@@ -1116,74 +1114,66 @@ def log_lines(home: Path) -> list[list[str]]:
 
 def test_a_log_from_before_the_header_gets_it(home: Path) -> None:
     (home / "access.log").write_text("2026-10-19T20:56:45Z\tenrol\tmain\tx\t\tpassphrase\t\"bash\"\n")
-    cs._log(home, "get", "a b", ["k"], "passphrase")
+    access_log.log(home, "get", "a b", ["k"], "passphrase")
     lines = (home / "access.log").read_text().splitlines()
-    assert lines[0] == cs.LOG_HEADER and len(lines) == 3 and lines[2].split("\t")[3] == '"a b"'
+    assert lines[0] == access_log.LOG_HEADER and len(lines) == 3 and lines[2].split("\t")[3] == '"a b"'
 
 
 def test_access_log(two: Path) -> None:
-    cs.get_credential(SYS, vault_home=two)
-    cs.Store(two, "wrong").get_system(SYS)                  # a clone key opens it: no failure
+    vs.Store(two).get_credential(SYS)
+    vs.Store(two, "wrong").get_system(SYS)                  # a clone key opens it: no failure
     (two / "clone.main.key").rename(two / "away")
-    with pytest.raises(cs.CredentialError):
-        cs.Store(two).get_system(SYS)
+    with pytest.raises(CredentialError):
+        vs.Store(two).get_system(SYS)
     events = log_lines(two)
     assert events[0][1:5] == ["enrol", "main", '"main"', ""] and events[0][5] == "passphrase"
     get = events[1]
-    eid = cs.entry_id(cs.Store(two, PW)._load_key(), SYS)
-    assert get[1:] == ["get", "main", f'"{eid}"', "token", "clone-key:main:plain", '"test_credstore.py"']
+    eid = crypto.entry_id(vs.Store(two, PW)._load_key(), SYS)
+    assert get[1:] == ["get", "main", f'"{eid}"', "token", "clone-key:main:plain", '"test_vault_store.py"']
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", get[0])
     assert events[-1][1:3] == ["open-failed", "main"]
     assert SYS not in (two / "access.log").read_text()       # the log shows IDs, not names
 
 
 def test_cli_get_logs_only_the_secret_it_prints(two: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert cs.main(["--vault-home", str(two), "get-secret", "jira", "password"]) == 0
+    assert cli.main(["--vault-home", str(two), "get-secret", "jira", "password"]) == 0
     assert capsys.readouterr().out == "p\n"
-    eid = cs.entry_id(cs.Store(two)._load_key(), "jira")
+    eid = crypto.entry_id(vs.Store(two)._load_key(), "jira")
     assert log_lines(two)[-1][1:5] == ["get", "main", f'"{eid}"', "password"]
 
 # -- vault home and init -------------------------------------------------------------------
 
-def test_cli_finds_a_vault_in_the_roots_above_the_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_finds_a_vault_in_the_folders_above_the_working_folder(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
     workspace = tmp_path / "ws"
-    maya_agent_kit = workspace / "maya"
-    (maya_agent_kit / "tools" / "auth" / "src").mkdir(parents=True)
-    (maya_agent_kit / "tools" / "auth" / "src" / "dependencies.py").write_text((cs.TOOL / "src" / "dependencies.py").read_text())
-    (maya_agent_kit / ".git").write_text("gitdir: x\n")
-    (workspace / ".git").mkdir()
-    (workspace / ".gitmodules").write_text('[submodule "maya"]\n\tpath = maya\n\turl = ../maya-agent-kit.git\n'
-                                           '[submodule "vaults/vault-x"]\n\tpath = vaults/vault-x\n\turl = ../vault-x.git\n')
-    (workspace / "dependencies.txt").write_text("[vault-y]\n../vault-y\n[vault-gone]\n../vault-gone\n[other]\n../o\n")
-    monkeypatch.setattr(cs, "TOOL", maya_agent_kit / "tools" / "auth")
-    load = cs._dependencies
-
-    def only_tmp_path() -> ModuleType:   # tmp_path can be in a repository: keep the search in tmp_path
-        module = load()
-        real = module.roots
-
-        def roots(start: Path | str | None = None) -> Iterator[Path]:
-            return (r for r in real(start) if tmp_path in r.parents)
-
-        setattr(module, "roots", roots)
-        return module
-
-    monkeypatch.setattr(cs, "_dependencies", only_tmp_path)
-    (workspace / "vaults" / "vault-x" / "recipients").mkdir(parents=True)
-    (tmp_path / "vault-y" / "recipients").mkdir(parents=True)
-    assert cs.find_vault("vault-x") == workspace / "vaults" / "vault-x"     # the root above maya
-    assert cs.find_vault("vault-y") == tmp_path / "vault-y"
-    with pytest.raises(cs.CredentialError, match="vault-main is not found(.|\n)*--vault-home"):
-        cs.find_vault("vault-main")
-    assert cs.known_vaults() == ["vault-x", "vault-y"]
-    with pytest.raises(cs.CredentialError, match="give the vault with --vault NAME or --vault-home DIR; "
+    (workspace / "vaults" / "vault-x").mkdir(parents=True)
+    (workspace / "project" / "vaults" / "vault-y").mkdir(parents=True)
+    (workspace / "project" / "src").mkdir()
+    monkeypatch.chdir(workspace / "project" / "src")
+    assert cli.find_vault("vault-x") == workspace / "vaults" / "vault-x"
+    assert cli.find_vault("vault-y") == workspace / "project" / "vaults" / "vault-y"
+    with pytest.raises(CredentialError, match="vault-other is not found: no folder vaults/vault-other in (.|\n)*--vault-home"):
+        cli.find_vault("vault-other")
+    with pytest.raises(CredentialError, match="vault name '../x' is not valid"):
+        cli.find_vault("../x")
+    assert {"vault-x", "vault-y"} <= set(cli.known_vaults())
+    monkeypatch.setattr(cli, "known_vaults", lambda: ["vault-x", "vault-y"])
+    with pytest.raises(CredentialError, match="give the vault with --vault NAME or --vault-home DIR; "
                                                  "vaults found: vault-x, vault-y"):
-        cs.vault_home()
+        cli.vault_home()
+
+
+def test_cli_reads_no_variable_for_the_vault_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "vaults" / "vault-x").mkdir(parents=True)
+    (tmp_path / "mounted").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AUTH_VAULT_HOME", str(tmp_path / "mounted"))
+    assert cli.find_vault("vault-x") == tmp_path / "vaults" / "vault-x"
 
 
 def test_cli_has_no_default_vault(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(cs, "known_vaults", lambda: ["vault-a", "vault-b"])
-    assert cs.main(["get-system", SYS]) == 1
+    monkeypatch.setattr(cli, "known_vaults", lambda: ["vault-a", "vault-b"])
+    assert cli.main(["get-system", SYS]) == 1
     assert "give the vault with --vault NAME or --vault-home DIR; vaults found: vault-a, vault-b" in capsys.readouterr().err
 
 
@@ -1194,16 +1184,16 @@ def test_cli_takes_the_vault_name(home: Path, monkeypatch: pytest.MonkeyPatch, c
         found.append(name)
         return home
 
-    monkeypatch.setattr(cs, "find_vault", find_vault)
-    cs.Store(home, PW).enrol("here", None)
-    assert cs.main(["--vault", "vault-x", "set-system", SYS, "--secret", "k=v"]) == 0 and found == ["vault-x"]
+    monkeypatch.setattr(cli, "find_vault", find_vault)
+    vs.Store(home, PW).enrol("here", None)
+    assert cli.main(["--vault", "vault-x", "set-system", SYS, "--secret", "k=v"]) == 0 and found == ["vault-x"]
     with pytest.raises(SystemExit):
-        cs.main(["--vault", "vault-x", "--vault-home", str(home), "get-system", SYS])
+        cli.main(["--vault", "vault-x", "--vault-home", str(home), "get-system", SYS])
 
 
 def test_the_api_needs_the_vault_home() -> None:
-    with pytest.raises(cs.CredentialError, match="give the vault home"):
-        cs.Store("")
+    with pytest.raises(CredentialError, match="give the vault home"):
+        vs.Store("")
 
 
 def test_create_vault_writes_an_empty_vault(home: Path) -> None:
@@ -1215,31 +1205,48 @@ def test_create_vault_writes_an_empty_vault(home: Path) -> None:
 
 
 def test_create_vault_refuses_an_existing_vault(home: Path) -> None:
-    with pytest.raises(cs.CredentialError, match="a vault exists already"):
-        cs.Store(home, PW).create_vault()
+    with pytest.raises(CredentialError, match="a vault exists already"):
+        vs.Store(home, PW).create_vault()
 
 
 def test_create_vault_needs_the_vault_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.chdir(tmp_path)
-    assert cs.main(["create-vault"]) != 0
+    assert cli.main(["create-vault"]) != 0
     assert "--vault-home" in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
 
 
-def test_backups_go_to_the_tool_folder_not_the_vault(home: Path, tmp_path: Path) -> None:
+def test_backups_go_to_the_backup_folder_not_the_vault(home: Path, tmp_path: Path) -> None:
     put(home, SYS, token="t")
-    backup = cs.Store(home, PW).rotate_master_key()
+    backup = vs.Store(home, PW).rotate_master_key()
     assert backup.parent == tmp_path / "backups" and not (home / ".local_assets").exists()
 
 
-def test_create_vault_copies_the_setup_scripts_of_the_shared_repository(home: Path) -> None:
-    for source in cs.SETUP:
-        assert (home / source.name).read_bytes() == source.read_bytes(), source.name
+def test_the_default_backup_folder_is_above_the_vault_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vs, "BACKUPS", None)
+    monkeypatch.setattr(gitcmd, "output", lambda *a: "")         # tmp_path can be in a repository
+    home = tmp_path / "vaults" / "vault-x"
+    assert vs.backup_folder(home) == tmp_path / "vaults" / ".local_assets" / "maya-auth-backups"
+    root = tmp_path / "root"
+    monkeypatch.setattr(clone_info, "root_repo", lambda h: root)
+    assert vs.backup_folder(root / "vaults" / "vault-x") == root / ".local_assets" / "maya-auth-backups"
+
+
+def test_create_vault_without_templates_writes_only_the_vault(tmp_path: Path) -> None:
+    home = tmp_path / "bare"
+    vs.Store(home, PW).create_vault()
+    assert sorted(p.name for p in home.iterdir()) == [".gitignore", "admin.enc.key", "admin.pub", "master.enc.key",
+                                                      "vault.json"]
+
+
+def test_create_vault_copies_the_setup_script(home: Path) -> None:
+    source = cli.TEMPLATES / "setup.sh"
+    assert (home / "setup.sh").read_bytes() == source.read_bytes()
 
 
 # -- pre-commit hook -------------------------------------------------------------------------
 
-HOOK = cs.TEMPLATES / ".githooks" / "pre-commit"
+HOOK = cli.TEMPLATES / ".githooks" / "pre-commit"
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="sh is not installed")
@@ -1273,7 +1280,7 @@ def test_the_keyring_provider_reports_a_missing_keyring(monkeypatch: pytest.Monk
     import keyring
     from keyring.backends import fail
     monkeypatch.setattr(keyring, "get_keyring", lambda: fail.Keyring())  # type: ignore[no-untyped-call]
-    assert not cs.KeyringProvider().available()
+    assert not providers.KeyringProvider().available()
 
 
 @pytest.mark.parametrize("cmdline, caller", [
@@ -1286,12 +1293,12 @@ def test_the_keyring_provider_reports_a_missing_keyring(monkeypatch: pytest.Monk
 ])
 def test_cli_caller_from_the_parent_process(monkeypatch: pytest.MonkeyPatch, cmdline: list[str], caller: str) -> None:
     real = Path.read_bytes
-    monkeypatch.setattr(cs, "_CLI", True)
+    monkeypatch.setattr(access_log, "CLI", True)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: "1 (python) S 4242 1 1")
     monkeypatch.setattr(Path, "read_bytes", lambda self: "\0".join(cmdline).encode() + b"\0"
                         if str(self) == "/proc/4242/cmdline" else real(self))
-    assert cs._caller() == caller
+    assert access_log.caller() == caller
 
 
 @pytest.fixture
@@ -1334,21 +1341,21 @@ def test_push_enrol_commits_the_vault_and_the_pointer(workspace: tuple[Path, Pat
     git(seed, "add", ".")
     git(seed, "commit", "-q", "-m", "Enrol d")
     git(seed, "push", "-q", "origin", "HEAD:main")                   # the vault remote is ahead
-    steps = cs.push_enrol_plan(vault / "recipients")
+    steps = push_enrol.push_enrol_plan(vault / "recipients")
     assert [(s.repo, s.paths, s.message) for s in steps] == [
         (vault, ["recipients/c.inf", "recipients/c.pub"], "Enrol c"),
         (top, ["vaults/vault-x"], "Point vault-x to the enrolment of c")]
-    cs.push_enrol(steps)
+    push_enrol.push_enrol(steps)
     assert subject(top.parent / "vault-x.git") == "Enrol c"
     assert subject(top.parent / "top.git") == "Point vault-x to the enrolment of c"
     assert (vault / "recipients" / "d.pub").is_file()
-    assert cs._status(top) == [("A ", "other.txt")]
+    assert push_enrol.status(top) == [("A ", "other.txt")]
 
 
 def test_push_enrol_has_nothing_without_new_recipient_files(workspace: tuple[Path, Path, Path]) -> None:
     top, vault, _ = workspace
     (vault / "recipients" / "old.pub").unlink()                     # a deletion is not an enrolment
-    assert cs.push_enrol_plan(top) == []
+    assert push_enrol.push_enrol_plan(top) == []
 
 
 def test_push_enrol_refuses_other_changes_behind_the_remote(workspace: tuple[Path, Path, Path]) -> None:
@@ -1357,20 +1364,20 @@ def test_push_enrol_refuses_other_changes_behind_the_remote(workspace: tuple[Pat
     (vault / "recipients" / "old.pub").unlink()
     git(seed, "commit", "-q", "--allow-empty", "-m", "x")
     git(seed, "push", "-q", "origin", "HEAD:main")
-    with pytest.raises(cs.CredentialError, match="behind origin/main and has other changes"):
-        cs.push_enrol_plan(vault)
+    with pytest.raises(CredentialError, match="behind origin/main and has other changes"):
+        push_enrol.push_enrol_plan(vault)
 
 
 def test_push_enrol_refuses_a_detached_head(workspace: tuple[Path, Path, Path]) -> None:
     _, vault, _ = workspace
     git(vault, "checkout", "-q", "--detach")
     (vault / "recipients" / "c.pub").write_text("c\n")
-    with pytest.raises(cs.CredentialError, match="detached HEAD"):
-        cs.push_enrol_plan(vault)
+    with pytest.raises(CredentialError, match="detached HEAD"):
+        push_enrol.push_enrol_plan(vault)
 
 
 def test_push_enrol_runs_only_in_a_terminal(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cs.main(["push-enrol"]) == 1
+    assert cli.main(["push-enrol"]) == 1
     assert "only in a terminal" in capsys.readouterr().err
 
 
@@ -1380,77 +1387,77 @@ def test_push_enrol_runs_only_in_a_terminal(capsys: pytest.CaptureFixture[str]) 
 def other(tmp_path: Path) -> Path:
     """A second vault with an enrolled clone."""
     vault = tmp_path / "vault-other"
-    cs.Store(vault, PW).create_vault()
-    cs.Store(vault, PW).enrol("main", None)
+    vs.Store(vault, PW).create_vault()
+    vs.Store(vault, PW).enrol("main", None)
     return vault
 
 
 def test_copy_system_keeps_the_entry_in_both_vaults(two: Path, other: Path) -> None:
-    before = cs.Store(two).get_credential(SYS)
-    cs.Store(two).copy_system(SYS, cs.Store(other))
-    assert cs.Store(other).get_credential(SYS) == before == cs.Store(two).get_credential(SYS)
-    eid = cs.entry_id(cs.Store(other)._load_key(), SYS)
+    before = vs.Store(two).get_credential(SYS)
+    vs.Store(two).copy_system(SYS, vs.Store(other))
+    assert vs.Store(other).get_credential(SYS) == before == vs.Store(two).get_credential(SYS)
+    eid = crypto.entry_id(vs.Store(other)._load_key(), SYS)
     assert log_lines(other)[-2][1:6] == ["copy-system", "main", f'"{eid}"', "token", "clone-key:main:plain"]
 
 
 def test_move_system_deletes_the_entry_in_the_source(two: Path, other: Path) -> None:
-    before = cs.Store(two).get_credential("jira")
-    cs.Store(two).move_system("jira", cs.Store(other))
-    assert cs.Store(other).get_credential("jira") == before
-    assert cs.Store(two)._get("jira") is None
-    assert cs.Store(two)._get(SYS) is not None
+    before = vs.Store(two).get_credential("jira")
+    vs.Store(two).move_system("jira", vs.Store(other))
+    assert vs.Store(other).get_credential("jira") == before
+    assert vs.Store(two)._get("jira") is None
+    assert vs.Store(two)._get(SYS) is not None
     assert log_lines(two)[-1][1] == "move-system"
 
 
 def test_transfer_refuses_conflicts(two: Path, other: Path) -> None:
     put(other, SYS, token="other")
-    with pytest.raises(cs.CredentialError, match="already exists"):
-        cs.Store(two).move_system(SYS, cs.Store(other))
-    with pytest.raises(cs.CredentialError, match="unknown system"):
-        cs.Store(two).copy_system("nope", cs.Store(other))
-    with pytest.raises(cs.CredentialError, match="same vault"):
-        cs.Store(two).copy_system(SYS, cs.Store(two))
-    cs.Store(two).edit(["jira"])
-    with pytest.raises(cs.CredentialError, match="run sync"):
-        cs.Store(two).move_system("jira", cs.Store(other))
-    assert secrets(other, SYS) == {"token": "other"} and cs.Store(two)._get(SYS) is not None
-    assert cs.Store(other)._get("jira") is None
+    with pytest.raises(CredentialError, match="already exists"):
+        vs.Store(two).move_system(SYS, vs.Store(other))
+    with pytest.raises(CredentialError, match="unknown system"):
+        vs.Store(two).copy_system("nope", vs.Store(other))
+    with pytest.raises(CredentialError, match="same vault"):
+        vs.Store(two).copy_system(SYS, vs.Store(two))
+    vs.Store(two).edit(["jira"])
+    with pytest.raises(CredentialError, match="run sync"):
+        vs.Store(two).move_system("jira", vs.Store(other))
+    assert secrets(other, SYS) == {"token": "other"} and vs.Store(two)._get(SYS) is not None
+    assert vs.Store(other)._get("jira") is None
 
 
 def test_transfer_opens_both_vaults_before_a_write(two: Path, home: Path, tmp_path: Path) -> None:
     locked = tmp_path / "vault-locked"
-    cs.Store(locked, PW).create_vault()                    # no clone key
+    vs.Store(locked, PW).create_vault()                    # no clone key
     data = (locked / "vault.json").read_bytes(), (two / "vault.json").read_bytes()
-    with pytest.raises(cs.NoWayToOpen, match="vault-locked"):
-        cs.Store(two).move_system(SYS, cs.Store(locked))
+    with pytest.raises(NoWayToOpen, match="vault-locked"):
+        vs.Store(two).move_system(SYS, vs.Store(locked))
     assert ((locked / "vault.json").read_bytes(), (two / "vault.json").read_bytes()) == data
-    cs.Store(two).move_system(SYS, cs.Store(locked, PW))   # the passphrase opens it
+    vs.Store(two).move_system(SYS, vs.Store(locked, PW))   # the passphrase opens it
     assert secrets(locked, SYS) == {"token": "t"}
-    with pytest.raises(cs.CredentialError, match="no vault"):
-        cs.Store(two).copy_system("jira", cs.Store(tmp_path / "missing"))
+    with pytest.raises(CredentialError, match="no vault"):
+        vs.Store(two).copy_system("jira", vs.Store(tmp_path / "missing"))
 
 
 def test_cli_transfer_without_a_terminal(two: Path, other: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert cs.main(["--vault-home", str(two), "copy-system", "jira", "--to-vault-home", str(other)]) == 0
-    assert cs.main(["--vault-home", str(two), "move-system", SYS, "--to-vault-home", str(other)]) == 0
+    assert cli.main(["--vault-home", str(two), "copy-system", "jira", "--to-vault-home", str(other)]) == 0
+    assert cli.main(["--vault-home", str(two), "move-system", SYS, "--to-vault-home", str(other)]) == 0
     assert secrets(other, "jira") == {"password": "p"} and secrets(other, SYS) == {"token": "t"}
-    assert cs.Store(two)._get(SYS) is None and cs.Store(two)._get("jira") is not None
+    assert vs.Store(two)._get(SYS) is None and vs.Store(two)._get("jira") is not None
     with pytest.raises(SystemExit):
-        cs.main(["--vault-home", str(two), "copy-system", "jira"])   # no target
+        cli.main(["--vault-home", str(two), "copy-system", "jira"])   # no target
 
 
 def test_cli_transfer_asks_for_each_passphrase_only_in_a_terminal(two: Path, tmp_path: Path,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     locked = tmp_path / "vault-locked"
-    cs.Store(locked, PW).create_vault()
+    vs.Store(locked, PW).create_vault()
     (two / "clone.main.key").rename(tmp_path / "away")       # neither vault opens with a clone key
     asked: list[str] = []
     monkeypatch.setattr(getpass, "getpass", recording_getpass(asked))
     args = ["--vault-home", str(two), "copy-system", SYS, "--to-vault-home", str(locked)]
-    monkeypatch.setattr(cs, "_tty", lambda: False)
-    assert cs.main(args) == 1 and not asked
-    monkeypatch.setattr(cs, "_tty", lambda: True)
-    assert cs.main(args) == 0
+    monkeypatch.setattr(terminal, "tty", lambda: False)
+    assert cli.main(args) == 1 and not asked
+    monkeypatch.setattr(terminal, "tty", lambda: True)
+    assert cli.main(args) == 0
     assert asked == ["Master passphrase of vault-home: ", "Master passphrase of vault-locked: "]
     assert secrets(locked, SYS) == {"token": "t"}
 
@@ -1458,124 +1465,124 @@ def test_cli_transfer_asks_for_each_passphrase_only_in_a_terminal(two: Path, tmp
 # -- recommendation to rotate the master key --------------------------------------------------
 
 def rotation_command(home: Path) -> str:
-    return f"{cs.TOOL / 'run.sh'} --vault-home {home} rotate-master-key"
+    return f"auth --vault-home {home} rotate-master-key"
 
 
 def test_cli_recommends_a_rotation_after_delete_and_move(two: Path, other: Path,
                                                          capsys: pytest.CaptureFixture[str]) -> None:
-    assert cs.main(["--vault-home", str(two), "delete-system", "jira"]) == 0
+    assert cli.main(["--vault-home", str(two), "delete-system", "jira"]) == 0
     out = capsys.readouterr().out
     assert "recommended: a system was removed" in out and rotation_command(two) in out
-    assert cs.main(["--vault-home", str(two), "move-system", SYS, "--to-vault-home", str(other)]) == 0
+    assert cli.main(["--vault-home", str(two), "move-system", SYS, "--to-vault-home", str(other)]) == 0
     assert rotation_command(two) in capsys.readouterr().out
-    assert cs.Store(two)._get("jira") is None                 # the vault is not rotated
+    assert vs.Store(two)._get("jira") is None                 # the vault is not rotated
     assert vault_entries(two) == {}
 
 
 def test_cli_recommends_a_rotation_only_when_sync_removes_a_secret(two: Path,
                                                                    capsys: pytest.CaptureFixture[str]) -> None:
     edit(two, SYS, credentials={"token": "", "new": "n"})     # a secret added
-    assert cs.main(["--vault-home", str(two), "sync"]) == 0
+    assert cli.main(["--vault-home", str(two), "sync"]) == 0
     assert "recommended" not in capsys.readouterr().out
     edit(two, SYS, credentials={"new": ""})                   # token removed
-    assert cs.main(["--vault-home", str(two), "sync"]) == 0
+    assert cli.main(["--vault-home", str(two), "sync"]) == 0
     out = capsys.readouterr().out
     assert "recommended: a secret was removed" in out and rotation_command(two) in out
 
 
 def test_cli_rotation_command_uses_the_vault_name(two: Path, monkeypatch: pytest.MonkeyPatch,
                                                   capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(cs, "find_vault", lambda name: two)
-    assert cs.main(["--vault", "vault-x", "delete-system", "jira"]) == 0
-    assert f"{cs.TOOL / 'run.sh'} --vault vault-x rotate-master-key" in capsys.readouterr().out
+    monkeypatch.setattr(cli, "find_vault", lambda name: two)
+    assert cli.main(["--vault", "vault-x", "delete-system", "jira"]) == 0
+    assert "auth --vault vault-x rotate-master-key" in capsys.readouterr().out
 
 
 def test_copy_and_rename_recommend_no_rotation(two: Path, other: Path,
                                                                capsys: pytest.CaptureFixture[str]) -> None:
-    assert cs.main(["--vault-home", str(two), "copy-system", SYS, "--to-vault-home", str(other)]) == 0
-    assert cs.main(["--vault-home", str(two), "rename-secret", SYS, "token", "tok"]) == 0
+    assert cli.main(["--vault-home", str(two), "copy-system", SYS, "--to-vault-home", str(other)]) == 0
+    assert cli.main(["--vault-home", str(two), "rename-secret", SYS, "token", "tok"]) == 0
     assert "recommended" not in capsys.readouterr().out
 
 
 # -- recipient information: machine_id, refresh-inf, recipients, moved clones -----------
 
 def test_the_inf_has_the_machine_id(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cs, "_machine_id", lambda: "m1")
-    cs.Store(home, PW).enrol("a", None)
-    assert cs._read_info(home / "recipients" / "a.inf")["machine_id"] == "m1"
+    monkeypatch.setattr(clone_info, "machine_id", lambda: "m1")
+    vs.Store(home, PW).enrol("a", None)
+    assert clone_info.read_info(home / "recipients" / "a.inf")["machine_id"] == "m1"
 
 
 def test_refresh_inf_keeps_created_and_writes_the_current_facts(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cs, "_machine_id", lambda: "m1")
-    cs.Store(home, PW).enrol("a", None)
+    monkeypatch.setattr(clone_info, "machine_id", lambda: "m1")
+    vs.Store(home, PW).enrol("a", None)
     inf = home / "recipients" / "a.inf"
-    created = cs._read_info(inf)["created"]
-    monkeypatch.setattr(cs, "_machine_id", lambda: "m2")
-    assert cs.Store(home).refresh_info() == inf
-    info = cs._read_info(inf)
+    created = clone_info.read_info(inf)["created"]
+    monkeypatch.setattr(clone_info, "machine_id", lambda: "m2")
+    assert vs.Store(home).refresh_info() == inf
+    info = clone_info.read_info(inf)
     assert info["created"] == created and info["machine_id"] == "m2" and info["updated"]
-    assert info["fingerprint"] == cs.fingerprint((home / "recipients" / "a.pub").read_bytes())
+    assert info["fingerprint"] == crypto.fingerprint((home / "recipients" / "a.pub").read_bytes())
 
 
 def test_refresh_inf_writes_a_missing_inf(home: Path) -> None:
-    cs.Store(home, PW).enrol("a", None)
+    vs.Store(home, PW).enrol("a", None)
     (home / "recipients" / "a.inf").unlink()
-    cs.Store(home).refresh_info("a")
-    assert cs._read_info(home / "recipients" / "a.inf")["created"] == "unknown"
+    vs.Store(home).refresh_info("a")
+    assert clone_info.read_info(home / "recipients" / "a.inf")["created"] == "unknown"
 
 
 def test_refresh_inf_needs_a_key_of_this_clone(home: Path, tmp_path: Path) -> None:
     other = tmp_path / "other"
     shutil.copytree(home, other)
-    cs.Store(other).enrol("req", None)
+    vs.Store(other).enrol("req", None)
     (home / "recipients").mkdir(exist_ok=True)
     shutil.copy(other / "recipients" / "req.pub", home / "recipients" / "req.pub")
-    with pytest.raises(cs.CredentialError, match="not a recipient of this clone"):
-        cs.Store(home).refresh_info("req")
+    with pytest.raises(CredentialError, match="not a recipient of this clone"):
+        vs.Store(home).refresh_info("req")
 
 
 def test_recipients_list_gives_state_and_this_clone(home: Path, tmp_path: Path) -> None:
-    cs.Store(home, PW).enrol("me.1", None)
+    vs.Store(home, PW).enrol("me.1", None)
     other = tmp_path / "other"
     shutil.copytree(home, other)
     (other / "clone.me.1.key").unlink()
-    cs.Store(other).enrol("req", None)
+    vs.Store(other).enrol("req", None)
     for ext in (".pub", ".inf"):
         shutil.copy(other / "recipients" / f"req{ext}", home / "recipients" / f"req{ext}")
-    got = {r.name: (r.approved, r.this_clone, bool(r.info)) for r in cs.Store(home).recipients_list()}
+    got = {r.name: (r.approved, r.this_clone, bool(r.info)) for r in vs.Store(home).recipients_list()}
     assert got == {"me.1": (True, True, True), "req": (False, False, True)}
 
 
 def test_a_moved_clone_gets_a_warning(home: Path, monkeypatch: pytest.MonkeyPatch,
                                       capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(cs, "_machine_id", lambda: "m1")
-    cs.Store(home, PW).enrol("a", None)
+    monkeypatch.setattr(clone_info, "machine_id", lambda: "m1")
+    vs.Store(home, PW).enrol("a", None)
     put(home, SYS, token="t")
     capsys.readouterr()
-    cs.Store(home).get_credential(SYS)
+    vs.Store(home).get_credential(SYS)
     assert "out of date" not in capsys.readouterr().err
-    monkeypatch.setattr(cs, "_machine_id", lambda: "m2")
-    cs.Store(home).get_credential(SYS)
+    monkeypatch.setattr(clone_info, "machine_id", lambda: "m2")
+    vs.Store(home).get_credential(SYS)
     err = capsys.readouterr().err
     assert "recipients/a.inf" in err and "another machine_id" in err and "refresh-inf" in err
 
 
 def test_recipients_cli_marks_this_clone(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cs.Store(home, PW).enrol("a", None)
-    assert cs.main(["--vault-home", str(home), "recipients"]) == 0
+    vs.Store(home, PW).enrol("a", None)
+    assert cli.main(["--vault-home", str(home), "recipients"]) == 0
     line = capsys.readouterr().out.strip()
     assert line.startswith("a\tapproved\tthis clone\t")
 
 
 def test_a_container_gets_no_moved_warning(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                            capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setattr(cs, "_machine_id", lambda: "m1")
-    cs.Store(home, PW).enrol("a", None)
+    monkeypatch.setattr(clone_info, "machine_id", lambda: "m1")
+    vs.Store(home, PW).enrol("a", None)
     put(home, SYS, token="t")
     marker = tmp_path / ".dockerenv"
     marker.write_text("")
-    monkeypatch.setattr(cs, "CONTAINER_MARKERS", (str(marker),))
-    monkeypatch.setattr(cs, "_machine_id", lambda: "m2")
+    monkeypatch.setattr(clone_info, "CONTAINER_MARKERS", (str(marker),))
+    monkeypatch.setattr(clone_info, "machine_id", lambda: "m2")
     capsys.readouterr()
-    cs.Store(home).get_credential(SYS)
+    vs.Store(home).get_credential(SYS)
     assert "out of date" not in capsys.readouterr().err

@@ -1,0 +1,67 @@
+"""The parts of a source of secrets."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class SecretQuery:
+    """One secret: the vault, the system in the vault, the secret key and the environment variable."""
+
+    vault: str
+    system: str
+    key: str
+    env: str | None = None
+
+
+@dataclass(frozen=True)
+class CredentialQuery:
+    """All secrets of one system: the vault and the system in the vault."""
+
+    vault: str
+    system: str
+
+
+@dataclass(frozen=True)
+class Miss:
+    """The source does not give the secret. The search continues with the next source.
+
+    `enrol_hint` is a command that enrols this clone. It is set only if a vault home exists and does not open.
+    """
+
+    reason: str
+    enrol_hint: str | None = None
+
+
+class Lookup(ABC):
+    """The search of one source in one read. A read is one get_secret or one load.
+
+    A lookup can keep a connection or an open vault between the queries of one read.
+    """
+
+    name = ""
+
+    @abstractmethod
+    def find(self, query: SecretQuery) -> str | Miss:
+        """Give the value, or a Miss. Raise CredentialStoreError to stop the search."""
+
+    @abstractmethod
+    def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
+        """Give each secret of the system, or a Miss. Raise CredentialStoreError to stop the search."""
+
+    def close(self) -> None:
+        """Release the connections and the open vaults of this read."""
+
+
+class Source(ABC):
+    """A step of the credential store: it makes a lookup for each read."""
+
+    @abstractmethod
+    def lookup(self) -> Lookup:
+        """A new lookup for one read."""
+
+    def release(self, queries: Iterable[SecretQuery]) -> None:
+        """Remove the secrets of `queries` that the source keeps outside the store, after a load."""
