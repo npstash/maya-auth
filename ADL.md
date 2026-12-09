@@ -198,3 +198,4 @@
 - 20261202-02 Nestor d42994f58bba install-completion.sh replaces an existing auth only if the script wrote it
 - 20261202-03 Nestor d42994f58bba install-completion.sh only warns and prints the fix if argcomplete is missing or ~/.local/bin is not on the PATH; without argcomplete it installs auth without completion
 - 20261202-04 Opus-5.5 d42994f58bba install-completion.sh also replaces the files of the earlier manual installation; it applies the same check to the completion file
+- 20261209-01 Nestor eb5cd98b4702 The auth tool becomes the credential store of ADR-20261209-credential_store_and_split: a builder, sources socket, vault and environment, JSON-RPC daemons, separate repositories, wheels and apt packages
