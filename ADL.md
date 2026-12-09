@@ -205,3 +205,7 @@
 - 20261209-05 Nestor ef89746b394a The vault source takes a clone key name and can open a vault without an access log
 - 20261209-06 Nestor ef89746b394a The wheel maya-auth holds only the library maya_auth; the CLI maya_auth_cli and the templates of create-vault belong to the apt package
 - 20261209-07 Nestor ef89746b394a The templates keep a copy of setup.sh of maya-agent-kit; a test compares it on each push and each week, and a difference blocks a release
+- 20261209-08 Nestor e101c5ec0c20 A failed read gives typed reasons: the source, the kind (absent, not granted, locked, missing) and a text
+- 20261209-09 Nestor e101c5ec0c20 The store gives the entry ID of a system, the vault's own ID, for audit logs; it gives an empty text when the vault does not open
+- 20261209-10 Nestor e101c5ec0c20 The public module maya_auth.testing makes test vaults
+- 20261209-11 Nestor e101c5ec0c20 The access log has the columns date-time, vault name, function, entry ID and caller; it holds no system, secret or recipient names
