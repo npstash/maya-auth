@@ -329,7 +329,7 @@ def test_list_systems_needs_a_terminal_and_the_passphrase(home: Path, monkeypatc
     with pytest.raises(CredentialError, match="needs the master passphrase"):
         vs.Store(home).list_systems()                      # a clone key alone does not open the names
     assert vs.Store(home, PW).list_systems() == ["a", "b"]
-    assert log_lines(home)[-1][1] == "list-systems"
+    assert log_lines(home)[-1][1:4] == ["vault-home", "list-systems", ""]
     asked: list[str] = []
     monkeypatch.setattr(getpass, "getpass", recording_getpass(asked))
     monkeypatch.setattr(terminal, "tty", lambda: False)
@@ -354,7 +354,7 @@ def test_get_system_by_entry_id_or_encrypted_name_needs_the_passphrase(home: Pat
         c = vs.Store(home, PW).get_system(key)
         assert (c.name, c.url, list(c.secrets())) == (SYS, "https://g", ["token"])
         line = log_lines(home)[-1]
-        assert (line[1], line[3]) == ("get-system", f'"{eid}"')
+        assert line[1:4] == ["vault-home", "get-system", eid]
     with pytest.raises(CredentialError, match="unknown system"):
         vs.Store(home, PW).get_secret(eid, "token")        # only get-system takes an ID
     before = len(log_lines(home))
@@ -1019,7 +1019,7 @@ def test_unenrol_this_clone_keeps_the_master_key_and_the_private_key(home: Path,
     assert vs.Store(gone).unenrol() == "gone"              # no name: the recipient of this clone
     assert not list((gone / "recipients").glob("gone.*"))
     assert (gone / "clone.gone.key").exists() and master_key(gone) == old_master
-    assert log_lines(gone)[-1][1:4] == ["unenrol", "main", '"gone"']
+    assert log_lines(gone)[-1][1:4] == ["gone", "unenrol", ""]
     with pytest.raises(NoWayToOpen):
         vs.Store(gone).get_credential(SYS)
     pull(gone, home)
@@ -1055,7 +1055,7 @@ def test_delete_private_clone_key_only_after_unenrol(home: Path, fake: FakeProvi
     entry = fake.entries["c"]
     assert vs.Store(home).delete_private_clone_key() == "c"
     assert not (home / "clone.c.key").exists() and fake.entries == {"c": entry}   # other vaults can use the entry
-    assert log_lines(home)[-1][1:6] == ["delete-private-clone-key", "main", '"c"', "", "fake"]
+    assert log_lines(home)[-1][1:4] == ["vault-home", "delete-private-clone-key", ""]
     with pytest.raises(CredentialError, match="no private clone key"):
         vs.Store(home).delete_private_clone_key()
 
@@ -1108,38 +1108,45 @@ def two(home: Path) -> Path:
 
 def log_lines(home: Path) -> list[list[str]]:
     lines = (home / "access.log").read_text().splitlines()
-    assert lines[0] == "time\tevent\tvault\tsystem\tsecrets\tmethod\tcaller"   # the header
+    assert lines[0] == "time\tvault\tfunction\tentry_id\tcaller"   # the header
     return [line.split("\t") for line in lines[1:]]
 
 
-def test_a_log_from_before_the_header_gets_it(home: Path) -> None:
-    (home / "access.log").write_text("2026-10-19T20:56:45Z\tenrol\tmain\tx\t\tpassphrase\t\"bash\"\n")
-    access_log.log(home, "get", "a b", ["k"], "passphrase")
+def test_a_log_of_another_format_is_replaced(home: Path) -> None:
+    (home / "access.log").write_text("time\tevent\tvault\tsystem\tsecrets\tmethod\tcaller\nold line\n")
+    access_log.log(home, "get_secret", "0123")
     lines = (home / "access.log").read_text().splitlines()
-    assert lines[0] == access_log.LOG_HEADER and len(lines) == 3 and lines[2].split("\t")[3] == '"a b"'
+    assert lines[0] == access_log.LOG_HEADER and len(lines) == 2
+    assert lines[1].split("\t")[1:] == ["vault-home", "get_secret", "0123", '"test_vault_store.py"']
 
 
 def test_access_log(two: Path) -> None:
     vs.Store(two).get_credential(SYS)
+    vs.Store(two).get_secret("jira", "password")
     vs.Store(two, "wrong").get_system(SYS)                  # a clone key opens it: no failure
     (two / "clone.main.key").rename(two / "away")
     with pytest.raises(CredentialError):
         vs.Store(two).get_system(SYS)
     events = log_lines(two)
-    assert events[0][1:5] == ["enrol", "main", '"main"', ""] and events[0][5] == "passphrase"
+    assert all(len(line) == 5 for line in events)
+    assert events[0][1:] == ["vault-home", "enrol", "", '"test_vault_store.py"']
+    key = vs.Store(two, PW)._load_key()
     get = events[1]
-    eid = crypto.entry_id(vs.Store(two, PW)._load_key(), SYS)
-    assert get[1:] == ["get", "main", f'"{eid}"', "token", "clone-key:main:plain", '"test_vault_store.py"']
+    assert get[1:] == ["vault-home", "get_credential", crypto.entry_id(key, SYS), '"test_vault_store.py"']
+    assert events[2][1:4] == ["vault-home", "get_secret", crypto.entry_id(key, "jira")]
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", get[0])
-    assert events[-1][1:3] == ["open-failed", "main"]
-    assert SYS not in (two / "access.log").read_text()       # the log shows IDs, not names
+    assert events[-1][1:4] == ["vault-home", "open-failed", ""]
+    text = (two / "access.log").read_text()
+    for name in (SYS, "jira", "token", "password", "main", "clone-key"):   # no system, secret or recipient name
+        assert name not in text, name
 
 
-def test_cli_get_logs_only_the_secret_it_prints(two: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_get_logs_the_entry_id_only(two: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["--vault-home", str(two), "get-secret", "jira", "password"]) == 0
     assert capsys.readouterr().out == "p\n"
     eid = crypto.entry_id(vs.Store(two)._load_key(), "jira")
-    assert log_lines(two)[-1][1:5] == ["get", "main", f'"{eid}"', "password"]
+    assert log_lines(two)[-1][1:4] == ["vault-home", "get_secret", eid]
+
 
 # -- vault home and init -------------------------------------------------------------------
 
@@ -1397,7 +1404,7 @@ def test_copy_system_keeps_the_entry_in_both_vaults(two: Path, other: Path) -> N
     vs.Store(two).copy_system(SYS, vs.Store(other))
     assert vs.Store(other).get_credential(SYS) == before == vs.Store(two).get_credential(SYS)
     eid = crypto.entry_id(vs.Store(other)._load_key(), SYS)
-    assert log_lines(other)[-2][1:6] == ["copy-system", "main", f'"{eid}"', "token", "clone-key:main:plain"]
+    assert log_lines(other)[-2][1:4] == ["vault-other", "copy-system", eid]
 
 
 def test_move_system_deletes_the_entry_in_the_source(two: Path, other: Path) -> None:
@@ -1406,7 +1413,7 @@ def test_move_system_deletes_the_entry_in_the_source(two: Path, other: Path) -> 
     assert vs.Store(other).get_credential("jira") == before
     assert vs.Store(two)._get("jira") is None
     assert vs.Store(two)._get(SYS) is not None
-    assert log_lines(two)[-1][1] == "move-system"
+    assert log_lines(two)[-1][1:3] == ["vault-home", "move-system"]
 
 
 def test_transfer_refuses_conflicts(two: Path, other: Path) -> None:

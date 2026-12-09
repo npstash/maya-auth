@@ -6,6 +6,7 @@ import os
 from collections.abc import Iterable, Mapping, MutableMapping
 from pathlib import Path
 
+from maya_auth.errors import MissKind
 from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 
 FILE_SUFFIX = "_FILE"
@@ -20,23 +21,23 @@ class _EnvLookup(Lookup):
     def find(self, query: SecretQuery) -> str | Miss:
         variable = query.env
         if not variable:
-            return Miss("no environment variable is given")
+            return Miss(MissKind.ABSENT, "no environment variable is given")
         value = self._environ.get(variable)
         file = self._environ.get(variable + FILE_SUFFIX)
         if value and file:
-            return Miss(f"{variable} and {variable}{FILE_SUFFIX} are both set: set only one")
+            return Miss(MissKind.MISSING, f"{variable} and {variable}{FILE_SUFFIX} are both set: set only one")
         if file:
             try:
                 value = Path(file).read_text(encoding="utf-8").strip()
             except (OSError, UnicodeDecodeError) as exc:
                 reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
-                return Miss(f"the file of {variable}{FILE_SUFFIX} cannot be read: {reason}")
+                return Miss(MissKind.MISSING, f"the file of {variable}{FILE_SUFFIX} cannot be read: {reason}")
         if not value:
-            return Miss(f"{variable} and {variable}{FILE_SUFFIX} are not set or empty")
+            return Miss(MissKind.MISSING, f"{variable} and {variable}{FILE_SUFFIX} are not set or empty")
         return value
 
     def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
-        return Miss("the environment gives no whole credential")
+        return Miss(MissKind.ABSENT, "the environment gives no whole credential")
 
 
 class EnvSource(Source):

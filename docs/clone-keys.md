@@ -139,7 +139,7 @@ clone. Each `enrol` writes the file again. The format is INI with one section `[
 6. If there is no passphrase, stop. The error names `enrol` and the skipped keys.
 
 - If a clone key opens the vault, the tool does not use a passphrase given to the API to open it.
-- Write each failed open into the access log as `open-failed`.
+- Write each failed open into the access log with the function `open-failed`.
 
 ## Selecting a vault
 
@@ -328,39 +328,35 @@ A system service, e.g. a credential daemon, uses this provider.
 
 ## Access log
 
-`access.log` is in the vault home. It is gitignored. Its first
-line is the header. Write one tab-separated line for each event:
+`access.log` is in the vault home. It is gitignored. Its first line is the header. Write one
+tab-separated line for each operation:
 
 ```
-time	event	vault	system	secrets	method	caller
-<UTC time>	<event>	<vault>	"<system>"	<secrets>	<method>	"<caller>"
+time	vault	function	entry_id	caller
+<UTC time>	<vault>	<function>	<entry ID>	"<caller>"
 ```
 
-- The tool adds the header to a new log, and to a log from before the header.
+- If the first line is not this header, the tool starts a new log. It keeps no line of another format.
 - Tabs, line breaks and quotes in a value become spaces.
+- The log holds no system name, no secret name and no recipient name.
 
 | Field | Values |
 | --- | --- |
 | UTC time | ISO 8601. |
-| event | `get`, `enrol`, `approve-enrol`, `unenrol`, `delete-private-clone-key`, `unenrol-and-rotate-master-key`, `rotate-master-key`, `change-passphrase`, `delete-keyring-secret`, `open-failed`. Logs from before 2026-10-29 also have `approve`, `revoke`, `rotate-key` and `key-remove`. |
-| vault | Always `main`. The column stays for the format of existing logs. |
-| system | The system name in quotes, or `""`. For the events about recipients and keys: the recipient name. |
-| secrets | The names of the secrets given out, separated by commas, or empty. |
-| method | `passphrase`, or `clone-key:<name>:<plain\|provider>`: the key of `<name>`. |
+| vault | The folder name of the vault home, e.g. `vault-example`. |
+| function | The operation: a library method (`get_secret`, `get_credential`), a CLI command (e.g. `enrol`, `approve-enrol`, `unenrol`, `get-system`, `list-systems`, `delete-system`, `copy-system`, `move-system`, `rotate-master-key`) or a key event (`open-failed`). |
+| entry_id | The entry ID of the system: 32 hex digits. Empty if the operation has no system. |
 | caller | A file name in quotes. No path, arguments or function. |
 
-The method identifies the key. One name is one key. A new key with the same name comes after
-an `unenrol` and an `enrol` line. The log shows no key IDs.
+`auth --vault <vault> get-system <entry ID>` gives the system of an entry ID. It needs the passphrase.
 
 Example:
 
 ```
-time	event	vault	system	secrets	method	caller
-2026-10-19T18:30:02Z	enrol	main	"laptop"			"bash"
-2026-10-19T18:30:04Z	approve-enrol	main	"laptop"		passphrase	"bash"
-2026-10-19T18:30:06Z	get	main	"jira"	password	clone-key:laptop:keyring	"sync.py"
-2026-10-19T18:33:00Z	delete-keyring-secret	main	"laptop"		keyring	"bash"
-2026-10-19T18:34:00Z	open-failed	main	""			"bash"
+time	vault	function	entry_id	caller
+2026-10-19T18:30:02Z	vault-example	enrol		"bash"
+2026-10-19T18:30:06Z	vault-example	get_secret	3f1c0d9a7b2e4c55a1b2c3d4e5f60718	"sync.py"
+2026-10-19T18:34:00Z	vault-example	open-failed		"bash"
 ```
 
 The tool finds the caller itself. The API has no caller parameter.

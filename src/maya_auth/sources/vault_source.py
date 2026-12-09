@@ -6,6 +6,7 @@ import shlex
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from maya_auth.errors import MissKind
 from maya_auth.locator import VaultLocator
 from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 from maya_auth.vault.errors import CredentialError
@@ -28,9 +29,9 @@ class _VaultLookup(Lookup):
         home = self._locator.locate(vault)
         found: Store | Miss
         if home is None:
-            found = Miss(self._locator.missing(vault))
+            found = Miss(MissKind.ABSENT, self._locator.missing(vault))
         elif not (home / "vault.json").is_file():
-            found = Miss(f"the folder {home} holds no vault: vault.json is missing")
+            found = Miss(MissKind.ABSENT, f"the folder {home} holds no vault: vault.json is missing")
         else:
             store = Store(home, recipient=self._recipient, access_log=self._access_log)
             try:
@@ -40,7 +41,7 @@ class _VaultLookup(Lookup):
                 command = ["auth", "--vault-home", str(home), "enrol"]
                 if self._recipient is not None:
                     command.append(self._recipient)
-                found = Miss(f"the vault home does not open: {exc}", enrol_hint=shlex.join(command))
+                found = Miss(MissKind.LOCKED, f"the vault home does not open: {exc}", enrol_hint=shlex.join(command))
         self._stores[vault] = found
         return found
 
@@ -51,9 +52,9 @@ class _VaultLookup(Lookup):
         try:
             value = store.get_secret(query.system, query.key)
         except CredentialError as exc:
-            return Miss(str(exc))
+            return Miss(MissKind.MISSING, str(exc))
         if not value:
-            return Miss(f"the secret {query.key!r} of the system {query.system!r} is empty")
+            return Miss(MissKind.MISSING, f"the secret {query.key!r} of the system {query.system!r} is empty")
         return value
 
     def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
@@ -63,7 +64,7 @@ class _VaultLookup(Lookup):
         try:
             return MappingProxyType(dict(store.get_credential(query.system).secrets()))
         except CredentialError as exc:
-            return Miss(str(exc))
+            return Miss(MissKind.MISSING, str(exc))
 
 
 class VaultSource(Source):
@@ -80,3 +81,12 @@ class VaultSource(Source):
 
     def lookup(self) -> Lookup:
         return _VaultLookup(self._locator, self._recipient, self._access_log)
+
+    def entry_id(self, vault: str, system: str) -> str | None:
+        home = self._locator.locate(vault)
+        if home is None or not (home / "vault.json").is_file():
+            return ""
+        try:
+            return Store(home, recipient=self._recipient, access_log=self._access_log).entry_id(system)
+        except (CredentialError, OSError, ValueError):
+            return ""

@@ -13,18 +13,6 @@ from daemon_double import DaemonDouble
 from maya_auth.vault import access_log, providers
 from maya_auth.vault import store as vs
 
-PW = "test-passphrase"
-
-
-def make_vault(home: Path, systems: dict[str, dict[str, str]], enrol: bool = True) -> Path:
-    """A temporary vault with `systems`. With `enrol`, a clone key of this clone opens it."""
-    store = vs.Store(home, PW)
-    store.create_vault()
-    for name, secrets in systems.items():
-        store.set_system(name, secrets=secrets)
-    if enrol:
-        vs.Store(home, PW).enrol("here", None)
-    return home
 
 
 @pytest.fixture(autouse=True)

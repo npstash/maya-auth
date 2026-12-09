@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import TypeVar
 
-from maya_auth.errors import SecretNotFoundError
+from maya_auth.errors import SecretNotFoundError, SourceMiss
 from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 
 T = TypeVar("T")
@@ -42,7 +42,7 @@ class SourceChain:
         found = self._head.handle(ask, misses) if self._head is not None else None
         if found is not None:
             return found
-        reasons = tuple(f"{name}: {miss.reason}" for name, miss in misses)
+        reasons = tuple(SourceMiss(name, miss.kind, miss.reason) for name, miss in misses)
         hints = [miss.enrol_hint for _, miss in misses if miss.enrol_hint]
         message = f"no source gives {what}:" + "".join(f"\n  {reason}" for reason in reasons)
         if hints:

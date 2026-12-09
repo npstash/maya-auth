@@ -48,7 +48,7 @@ The default preset `build_default(socket=None)` asks these sources in this order
 2. **Vault:** the vault home of the vault name, opened with a clone key of this clone. See "Finding the vault".
 3. **Environment:** the variable `env`, else the file that the variable `<env>_FILE` gives.
 
-The three methods use the same order and the same rules. The store asks the next source in these cases. It stops in the other cases:
+`get_secret`, `get_credential` and `load` use the same order and the same rules. The store asks the next source in these cases. It stops in the other cases:
 
 | Case | Result |
 | --- | --- |
@@ -61,11 +61,32 @@ The three methods use the same order and the same rules. The store asks the next
 | The vault opens, and the system or the secret key is missing | Next source |
 | The environment variable is not set | End of the search |
 
-- If no source gives the secret or the system, the store raises `SecretNotFoundError`. Its message and its `reasons` give
-  the reason of each source.
+- If no source gives the secret or the system, the store raises `SecretNotFoundError`. Its message gives
+  the reason of each source. Its `reasons` holds one `SourceMiss` for each source: `source`
+  (`socket`, `vault`, `environment` or `fake`), `kind` and `text`.
+- `kind` is a `MissKind`. Use it, not the text, to find the cause:
+
+| `MissKind` | Meaning |
+| --- | --- |
+| `ABSENT` | The source is not configured, or its vault home or its variable name is not there |
+| `NOT_GRANTED` | The daemon refuses the vault or the system |
+| `LOCKED` | The vault home exists and does not open |
+| `MISSING` | The source works and has no such system, secret key or variable value |
+
 - The message gives the `enrol` command only if a vault home exists and does not open.
 - An error message never holds a secret value.
 - The socket client waits 10 seconds for each socket operation. It refuses a response of more than 1 MiB.
+
+### Entry ID
+
+`entry_id(vault, system)` gives the entry ID of the system in the vault: 32 hex digits, an HMAC of
+the name, keyed from the master key. A daemon can write the ID into its audit log. The ID does not
+show the name and does not tell if the system exists. An admin finds the system with
+`auth --vault <vault> get-system <ID>`. This needs the passphrase.
+
+- Only the vault source gives the ID.
+- The result is `""` if the store has no vault source, the vault is not found or does not open,
+  or a name is not valid. `entry_id` never raises an error for these cases.
 
 ### Configuration of a service
 
@@ -113,20 +134,42 @@ CredentialStoreBuilder().with_vault().with_fake({("Example API 01", "token"): "t
   [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake
   preset and against a temporary vault.
 
+### Test vaults
+
+`maya_auth.testing.make_vault` makes a real vault for a test, e.g. for a daemon or for an
+integration test of the vault source. It changes no module of `maya_auth` and uses no OS keyring.
+
+```python
+from maya_auth import CredentialStoreBuilder
+from maya_auth.testing import make_vault
+
+home = make_vault(tmp_path / "vaults" / "vault-example", {"Example API 01": {"token": "t1"}},
+                  recipient="test-clone")
+store = CredentialStoreBuilder().with_vault(home, recipient="test-clone").build()
+```
+
+- `home` is the vault home. It must not hold a vault.
+- `recipient` is the name of the plain clone key that opens the vault. With `None`, the vault is
+  locked. The default is `test-clone`.
+- `passphrase` is the master passphrase. The default is a random passphrase.
+- The function writes no access log. Use the vault only in tests: the clone key is not encrypted.
+
 ### Public API
 
 The package exports only these names:
 
 | Name | Kind |
 | --- | --- |
-| `CredentialStore` | Interface: `get_secret(vault, system, key, env=None)`, `get_credential(vault, system)`, `load(section)` |
+| `CredentialStore` | Interface: `get_secret(vault, system, key, env=None)`, `get_credential(vault, system)`, `entry_id(vault, system)`, `load(section)` |
 | `CredentialStoreBuilder` | The presets and the steps |
 | `LoadedSecrets` | Interface: `get(name)`, the result of `load()` |
 | `VaultLocator` | Interface: `locate(vault)`, gives the vault home or `None` |
 | `CredentialStoreError` | The error of the store |
-| `SecretNotFoundError` | A `CredentialStoreError`: no source gives the secret |
+| `SecretNotFoundError` | A `CredentialStoreError`: no source gives the secret. `reasons`: a tuple of `SourceMiss` |
+| `SourceMiss` | The reason of one source: `source`, `kind`, `text` |
+| `MissKind` | `ABSENT`, `NOT_GRANTED`, `LOCKED`, `MISSING` |
 
-The other modules are internal.
+The module `maya_auth.testing` is public too: see "Test vaults". The other modules are internal.
 
 ## Finding the vault
 
@@ -155,7 +198,7 @@ The vault files are in the **vault home**, a separate git repository, e.g. `vaul
 | `recipients/<name>.inf` | yes | Information about the clone of `<name>`: OS, WSL, machine ID, IP addresses, path, repository URL. See [docs/clone-keys.md](docs/clone-keys.md#clone-information). |
 | `clone.<name>.key` | no | Private key of a clone. Plain, or encrypted with a key passphrase in the OS keyring. |
 | `entry-<ID>.json` | no | Edit file of one entry. See "Edit". |
-| `access.log` | no | One line for each secret given out, key operation and failed open. |
+| `access.log` | no | One line for each read, key operation and failed open. See "Access log". |
 | `.githooks/pre-commit` | yes | Stops a commit of an edit file, a key file and the log. Needs only `sh`. |
 | `setup.sh` | yes | Turns the hook on in a clone: `git config core.hooksPath .githooks`. |
 
@@ -292,7 +335,7 @@ the target vault from `--to-vault NAME` or `--to-vault-home DIR`.
 - The command refuses a system that exists in the target vault.
 - The command refuses a system with an edit file in the target vault. `move-system` also refuses one in the source vault.
 - `move-system` writes the target vault first, then deletes the entry in the source vault.
-- Each vault gets a line in `access.log` with its entry ID and the secret names.
+- Each vault gets a line in `access.log` with its entry ID.
 
 ## Enrolment
 
@@ -379,9 +422,18 @@ keeps old vault files. Change those secrets at the source if necessary.
 
 ## Access log
 
-Each secret that the vault gives out writes a line into `access.log` of the vault home: the
-entry ID, the secret names, the key (`clone-key:<name>:<plain|provider>`) and the file name of
-the caller. See [docs/clone-keys.md](docs/clone-keys.md).
+Each read of the vault, key operation and failed open writes one line into `access.log` of the
+vault home. The columns are tab-separated:
+
+```
+time	vault	function	entry_id	caller
+```
+
+- `vault` is the folder name of the vault home.
+- `function` is the library method (`get_secret`, `get_credential`), the CLI command or the key event (`open-failed`).
+- `entry_id` is the entry ID of the system, or empty. `auth --vault <vault> get-system <ID>` resolves it.
+- `caller` is the file name of the caller, in quotes.
+- The log holds no system name and no secret name. See [docs/clone-keys.md](docs/clone-keys.md#access-log).
 
 ## Development
 

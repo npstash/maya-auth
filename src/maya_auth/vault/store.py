@@ -30,7 +30,7 @@ import json
 import shutil
 import sys
 from base64 import b64decode, b64encode
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -103,9 +103,9 @@ class Store:
         found = [(p.name[len("clone."):-len(".key")], p) for p in sorted(self.home.glob("clone.*.key"))]
         return [(n, p) for n, p in found if self.recipient is None or n == self.recipient]
 
-    def _access_log(self, event: str, system: str = "", secrets: Iterable[str] = (), method: str = "") -> None:
+    def _access_log(self, function: str, entry_id: str = "") -> None:
         if self.access_log:
-            access_log.log(self.home, event, system, secrets, method)
+            access_log.log(self.home, function, entry_id)
 
     def open(self) -> None:
         """Load the master key and vault.json now, not at the first read. The error names the vault home."""
@@ -136,14 +136,12 @@ class Store:
             self._key, self.method = key, f"clone-key:{name}:{how}"
             self._warn_if_moved(name)
             return key
-        tried = ""
         try:
             passphrase = self._ask_passphrase()
             if not passphrase:
                 raise NoWayToOpen(
                     "no way to open the vault: no clone key opens it, and no passphrase was given. "
                     "Enrol this clone with `auth enrol`")
-            tried = "passphrase"
             try:
                 blob = self.key_enc.read_bytes()
             except FileNotFoundError:
@@ -156,7 +154,7 @@ class Store:
             return self._key
         except CredentialError as exc:
             if log_failure:
-                self._access_log("open-failed", method=tried)
+                self._access_log("open-failed")
             if skipped:
                 raise type(exc)(f"{exc}. Skipped keys: {'; '.join(skipped)}") from exc
             raise
@@ -268,7 +266,7 @@ class Store:
         if eid is None:
             return None
         name = self._name_of(admin_key(self._admin_pem(self._confirm_passphrase())), eid, entries[eid])
-        self._access_log("get-system", eid, method=self.method)
+        self._access_log("get-system", eid)
         return name
 
     # -- wrapping and backups --------------------------------------------------------------
@@ -362,7 +360,7 @@ class Store:
             self._put(c, name_blob)
         self._save()
         self._wrap_all(self._load_key())
-        self._access_log("rotate-master-key", method=self.method)
+        self._access_log("rotate-master-key")
         return backup
 
     def change_passphrase(self, new: str) -> Path:
@@ -372,7 +370,7 @@ class Store:
         backup = self._backup("change-passphrase")
         self._new_key(new, key=self._key)
         write(self.admin_enc, encrypt(admin_pem, new))
-        self._access_log("change-passphrase", method=self.method)
+        self._access_log("change-passphrase")
         return backup
 
     # -- recipients -----------------------------------------------------------------------
@@ -421,7 +419,7 @@ class Store:
             if key:
                 self._wrap(name, key)
                 approved = True
-        self._access_log("enrol", name, method=self.method if approved else "")
+        self._access_log("enrol")
         return name, fingerprint(public), approved
 
     def approve_enrol(self, name: str) -> str:
@@ -430,7 +428,7 @@ class Store:
         if not pub.is_file():
             raise CredentialError(f"no request for {name!r}: {pub} does not exist")
         self._wrap(name, self._load_key())
-        self._access_log("approve-enrol", name, method=self.method)
+        self._access_log("approve-enrol")
         return fingerprint(pub.read_bytes())
 
     def _warn_if_moved(self, name: str) -> None:
@@ -471,7 +469,7 @@ class Store:
         now = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
         clone_info.write_info(path, {"name": name, "created": created, "updated": now,
                            "fingerprint": fingerprint(pub.read_bytes()), **clone_info.clone_info(self.home)})
-        self._access_log("refresh-inf", name)
+        self._access_log("refresh-inf")
         return path
 
     def recipients_list(self) -> list[Recipient]:
@@ -517,7 +515,7 @@ class Store:
             raise CredentialError(f"unknown recipient {name!r} in {self.recipients}")
         for p in files:
             p.unlink(missing_ok=True)
-        self._access_log("unenrol", name)
+        self._access_log("unenrol")
         return name
 
     def _pushed_files(self, files: list[Path]) -> list[str]:
@@ -544,9 +542,8 @@ class Store:
         if left:
             raise CredentialError(f"{name!r} is still enrolled ({', '.join(left)}): "
                                   f"run unenrol, then commit and push the vault home first")
-        method = key_provider(path) or "plain"
         path.unlink()
-        self._access_log("delete-private-clone-key", name, method=method)
+        self._access_log("delete-private-clone-key")
         return name
 
     def unenrol_and_rotate_master_key(self, name: str) -> Path:
@@ -560,7 +557,7 @@ class Store:
         for p in files:
             p.unlink(missing_ok=True)
         self.rotate_master_key(backup)
-        self._access_log("unenrol-and-rotate-master-key", name, method=self.method)
+        self._access_log("unenrol-and-rotate-master-key")
         return backup
 
     def list_keyring_secrets(self) -> list[tuple[str, str]]:
@@ -578,7 +575,7 @@ class Store:
                 path = self.home / f"clone.{name}.key"
                 if path.is_file() and key_provider(path) == p.name:
                     path.unlink()   # it cannot open any more
-                self._access_log("delete-keyring-secret", name, method=p.name)
+                self._access_log("delete-keyring-secret")
         return removed
 
     def delete_keyring_secrets(self, names: list[str]) -> list[tuple[str, str]]:
@@ -601,7 +598,7 @@ class Store:
     def list_systems(self) -> list[str]:
         """The names of all systems, sorted. Needs the passphrase: only the admin key opens the names."""
         names = self._names(admin_key(self._admin_pem(self._confirm_passphrase())))
-        self._access_log("list-systems", method=self.method)
+        self._access_log("list-systems")
         return sorted(names.values())
 
     def get_system(self, system: str) -> Credential:
@@ -614,7 +611,7 @@ class Store:
     def get_credential(self, system: str) -> Credential:
         """A system with all its secrets. Logs each secret."""
         c = self._need(system)
-        self._access_log("get", self._id(system), list(c.secrets()), self.method)
+        self._access_log("get_credential", self._id(system))
         return c
 
     def get_secret(self, system: str, key: str) -> str:
@@ -623,7 +620,7 @@ class Store:
         if key not in c.secrets():
             raise CredentialError(f"no secret {key!r} in system {system!r} "
                                   f"(known: {', '.join(c.secrets()) or 'none'})")
-        self._access_log("get", self._id(system), [key], self.method)
+        self._access_log("get_secret", self._id(system))
         return c.secrets()[key]
 
     def edit_path(self, system: str) -> Path:
@@ -731,7 +728,7 @@ class Store:
         eid = self._id(system)
         self._drop(system)
         self._save()
-        self._access_log("delete-system", eid, method=self.method)
+        self._access_log("delete-system", eid)
 
     def rename_system(self, system: str, new: str) -> None:
         """Rename a system, keeping the stored values. The entry gets a new ID."""
@@ -778,8 +775,8 @@ class Store:
         if event == "move-system":
             self._drop(system)
             self._save()
-        self._access_log(event, eid, list(c.secrets()), self.method)
-        target._access_log(event, target._id(system), list(c.secrets()), target.method)
+        self._access_log(event, eid)
+        target._access_log(event, target._id(system))
         return c
 
     def rename_secret(self, system: str, old: str, new: str) -> None:

@@ -34,6 +34,15 @@ class CredentialStore(ABC):
         """
 
     @abstractmethod
+    def entry_id(self, vault: str, system: str) -> str:
+        """Give the entry ID of the system in the vault: the HMAC of the name, keyed from the master key.
+
+        The ID does not tell if the system exists, and it does not show the name. `auth --vault <vault>
+        get-system <ID>` gives the system with the passphrase. Give "" if the store has no vault source,
+        the vault is not found or does not open, or a name is not valid. Never raise for these cases.
+        """
+
+    @abstractmethod
     def load(self, section: Mapping[str, object]) -> LoadedSecrets:
         """Read each secret of a configuration section at once.
 

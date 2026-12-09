@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers import isolate, make_vault  # noqa: F401 - fixture
+from helpers import isolate  # noqa: F401 - fixture
 from maya_auth import CredentialStore, CredentialStoreBuilder, SecretNotFoundError
+from maya_auth.testing import make_vault
 
 VAULT = "vault-example"
 SYSTEMS = {"Example API 01": {"token": "t1", "user": "u1"}, "Example DB 01": {"password": "p1"}}

@@ -37,7 +37,7 @@ def test_the_wheel_holds_only_the_library(tmp_path: Path) -> None:
     [wheel] = (tmp_path / "dist").glob("maya_auth-1.0.0-*.whl")
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
-    for name in ("maya_auth/__init__.py", "maya_auth/py.typed", "maya_auth/vault/store.py",
+    for name in ("maya_auth/__init__.py", "maya_auth/py.typed", "maya_auth/vault/store.py", "maya_auth/testing.py",
                  "maya_auth/sources/secrets_client.py"):
         assert name in names, name
     assert all(n.startswith(("maya_auth/", "maya_auth-1.0.0.dist-info/")) for n in names), names

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol, cast
@@ -9,15 +10,17 @@ from typing import Protocol, cast
 import pytest
 
 from daemon_double import Answer, DaemonDouble
-from helpers import daemons, isolate, make_vault, workdir  # noqa: F401 - fixtures
-from maya_auth import (CredentialStore, CredentialStoreBuilder, CredentialStoreError, LoadedSecrets,
-                       SecretNotFoundError, VaultLocator)
+from helpers import daemons, isolate, workdir  # noqa: F401 - fixtures
+from maya_auth import (CredentialStore, CredentialStoreBuilder, CredentialStoreError, LoadedSecrets, MissKind,
+                       SecretNotFoundError, SourceMiss, VaultLocator)
+from maya_auth.testing import make_vault
 from maya_auth.vault import store as vs
 
 VAULT = "vault-example"
 SYSTEM = "Example API 01"
 OTHER = "Example DB 01"
-SECRET = "s3cr3t-value-01"     # a value that no error message may show
+SECRET = "s3cr3t-value-01"
+PASSPHRASE = "test-passphrase"     # a value that no error message may show
 
 class StartDaemon(Protocol):
     def __call__(self, name: str = "auth.sock", granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
@@ -36,7 +39,12 @@ def start_daemon(workdir: Path, daemons: list[DaemonDouble]) -> StartDaemon:
 
 
 def vault_in_workdir(workdir: Path, enrol: bool = True) -> Path:
-    return make_vault(workdir / "vaults" / VAULT, {SYSTEM: {"token": "from-vault"}}, enrol=enrol)
+    return make_vault(workdir / "vaults" / VAULT, {SYSTEM: {"token": "from-vault"}}, "here" if enrol else None)
+
+
+def texts(error: SecretNotFoundError) -> tuple[str, ...]:
+    """The reason of each source as the error message shows it."""
+    return tuple(str(reason) for reason in error.reasons)
 
 
 def not_found(store: CredentialStore, key: str = "token", env: str | None = None) -> SecretNotFoundError:
@@ -50,7 +58,8 @@ def not_found(store: CredentialStore, key: str = "token", env: str | None = None
 def test_the_package_exports_only_the_public_api() -> None:
     import maya_auth
     assert sorted(maya_auth.__all__) == ["CredentialStore", "CredentialStoreBuilder", "CredentialStoreError",
-                                         "LoadedSecrets", "SecretNotFoundError", "VaultLocator"]
+                                         "LoadedSecrets", "MissKind", "SecretNotFoundError", "SourceMiss",
+                                         "VaultLocator"]
     assert issubclass(SecretNotFoundError, CredentialStoreError)
 
 
@@ -59,7 +68,7 @@ def test_the_fake_preset_gives_its_values_for_each_vault() -> None:
     assert isinstance(store, CredentialStore)
     assert store.get_secret(VAULT, SYSTEM, "token") == "t1"
     assert store.get_secret("vault-other", SYSTEM, "token") == "t1"
-    assert not_found(store, "user").reasons == ("fake: no value for the secret 'user' of the system 'Example API 01'",)
+    assert texts(not_found(store, "user")) == ("fake: no value for the secret 'user' of the system 'Example API 01'",)
 
 
 def test_each_step_can_occur_one_time() -> None:
@@ -129,7 +138,7 @@ def test_no_socket_configured_goes_to_the_next_source() -> None:
     store = CredentialStoreBuilder().with_socket().with_fake({(SYSTEM, "token"): "t"}).build()
     assert store.get_secret(VAULT, SYSTEM, "token") == "t"
     error = not_found(CredentialStoreBuilder().with_socket().build())
-    assert error.reasons[0].startswith("socket: no socket is configured")
+    assert texts(error)[0].startswith("socket: no socket is configured")
 
 
 def test_not_granted_goes_to_the_next_source(start_daemon: StartDaemon) -> None:
@@ -167,7 +176,7 @@ def test_no_vault_home_goes_to_the_next_source(workdir: Path) -> None:
     store = CredentialStoreBuilder().with_vault().with_fake({(SYSTEM, "token"): "t"}).build()
     assert store.get_secret(VAULT, SYSTEM, "token") == "t"
     error = not_found(CredentialStoreBuilder().with_vault().build())
-    assert error.reasons == (f"vault: no folder vaults/{VAULT} in {workdir.resolve()} or a parent folder",)
+    assert texts(error) == (f"vault: no folder vaults/{VAULT} in {workdir.resolve()} or a parent folder",)
     assert "To enrol" not in str(error)
 
 
@@ -176,13 +185,13 @@ def test_a_vault_home_that_does_not_open_goes_to_the_next_source(workdir: Path) 
     store = CredentialStoreBuilder().with_vault().with_fake({(SYSTEM, "token"): "t"}).build()
     assert store.get_secret(VAULT, SYSTEM, "token") == "t"
     error = not_found(CredentialStoreBuilder().with_vault().build())
-    assert error.reasons[0].startswith("vault: the vault home does not open: ")
+    assert texts(error)[0].startswith("vault: the vault home does not open: ")
     assert str(error).endswith(f"To enrol this clone, run this command in a terminal: auth --vault-home {home} enrol")
 
 
 def test_an_unset_environment_variable_ends_the_search() -> None:
     error = not_found(CredentialStoreBuilder().with_env({}).build(), env="EXAMPLE_TOKEN")
-    assert error.reasons == ("environment: EXAMPLE_TOKEN and EXAMPLE_TOKEN_FILE are not set or empty",)
+    assert texts(error) == ("environment: EXAMPLE_TOKEN and EXAMPLE_TOKEN_FILE are not set or empty",)
 
 
 # -- the error text --------------------------------------------------------------------------
@@ -190,17 +199,17 @@ def test_an_unset_environment_variable_ends_the_search() -> None:
 def test_the_error_gives_the_reason_of_each_source_in_order(workdir: Path) -> None:
     store = CredentialStoreBuilder().build_default()
     error = not_found(store, env="EXAMPLE_TOKEN")
-    assert [reason.split(":")[0] for reason in error.reasons] == ["socket", "vault", "environment"]
+    assert [reason.split(":")[0] for reason in texts(error)] == ["socket", "vault", "environment"]
     assert str(error).splitlines() == [
         f"no source gives the secret 'token' of the system '{SYSTEM}' in the vault '{VAULT}':",
-        *(f"  {reason}" for reason in error.reasons)]
+        *(f"  {reason}" for reason in texts(error))]
 
 
 def test_the_enrol_hint_appears_only_for_a_vault_home_that_does_not_open(workdir: Path) -> None:
     store = CredentialStoreBuilder().with_vault().build()
     (workdir / "vaults" / VAULT).mkdir(parents=True)                 # a folder without vault.json
     error = not_found(store)
-    assert "holds no vault" in error.reasons[0] and "To enrol" not in str(error)
+    assert "holds no vault" in texts(error)[0] and "To enrol" not in str(error)
     (workdir / "vaults" / VAULT).rmdir()
     vault_in_workdir(workdir)                                         # opens: the system is unknown
     with pytest.raises(SecretNotFoundError) as unknown:
@@ -215,8 +224,8 @@ def test_no_error_message_holds_a_secret_value(workdir: Path, start_daemon: Star
     environ = {"EXAMPLE_TOKEN": SECRET, "EXAMPLE_TOKEN_FILE": str(tmp_path / "missing")}
     store = CredentialStoreBuilder().with_socket("auth.sock").with_vault().with_env(environ).build()
     error = not_found(store, "token", "EXAMPLE_TOKEN")
-    assert SECRET not in str(error) and all(SECRET not in reason for reason in error.reasons)
-    assert "both set" in error.reasons[2]
+    assert SECRET not in str(error) and all(SECRET not in reason for reason in texts(error))
+    assert "both set" in texts(error)[2]
     damaged = f'{{"jsonrpc": "2.0", "id": 1, "result": {{"secrets": {{"token": "{SECRET}"}}, "x": "{SECRET}"}}}}\n'
     start_daemon("damaged.sock", answer=lambda request: damaged.encode())
     with pytest.raises(CredentialStoreError) as stopped:
@@ -234,9 +243,9 @@ def test_the_environment_source_reads_the_variable_or_the_file(tmp_path: Path) -
     assert store.get_secret(VAULT, SYSTEM, "token", "EXAMPLE_TOKEN") == "from-env"
     assert store.get_secret(VAULT, SYSTEM, "token", "EXAMPLE_FILE_TOKEN") == "from-file"
     assert environ == {"EXAMPLE_TOKEN": "from-env", "EXAMPLE_FILE_TOKEN_FILE": str(file)}   # get_secret removes nothing
-    assert not_found(store).reasons == ("environment: no environment variable is given",)
+    assert texts(not_found(store)) == ("environment: no environment variable is given",)
     environ["EXAMPLE_MISSING_FILE"] = str(tmp_path / "missing")
-    assert "cannot be read" in not_found(store, env="EXAMPLE_MISSING").reasons[0]
+    assert "cannot be read" in texts(not_found(store, env="EXAMPLE_MISSING"))[0]
 
 
 def test_the_environment_source_uses_os_environ_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -255,7 +264,8 @@ def test_the_vault_source_writes_the_access_log_with_the_caller(workdir: Path) -
     home = vault_in_workdir(workdir)
     CredentialStoreBuilder().with_vault().build().get_secret(VAULT, SYSTEM, "token")
     line = (home / "access.log").read_text().splitlines()[-1].split("\t")
-    assert line[1] == "get" and line[4] == "token" and line[6] == '"test_credential_store.py"'
+    assert line[1:3] == [VAULT, "get_secret"] and line[4] == '"test_credential_store.py"'
+    assert len(line) == 5 and "token" not in line and SYSTEM not in line
 
 
 def test_the_vault_source_reads_no_variable_for_the_vault_home(workdir: Path, tmp_path: Path,
@@ -271,7 +281,7 @@ def test_the_recipient_selects_the_clone_key(workdir: Path) -> None:
     store = CredentialStoreBuilder().with_vault(recipient="here").build()
     assert store.get_secret(VAULT, SYSTEM, "token") == "from-vault"
     error = not_found(CredentialStoreBuilder().with_vault(recipient="other").build())
-    assert error.reasons[0].startswith("vault: the vault home does not open: ")
+    assert texts(error)[0].startswith("vault: the vault home does not open: ")
     assert str(error).endswith(f"auth --vault-home {home} enrol other")
     with pytest.raises(CredentialStoreError, match="recipient name '../x' is not valid"):
         CredentialStoreBuilder().with_vault(recipient="../x")
@@ -279,7 +289,7 @@ def test_the_recipient_selects_the_clone_key(workdir: Path) -> None:
 
 def test_without_the_access_log_a_read_only_vault_home_works(workdir: Path) -> None:
     home = vault_in_workdir(workdir)
-    before = (home / "access.log").read_text()
+    assert not (home / "access.log").exists()
     home.chmod(0o555)
     try:
         store = CredentialStoreBuilder().with_vault(access_log=False).build()
@@ -287,9 +297,9 @@ def test_without_the_access_log_a_read_only_vault_home_works(workdir: Path) -> N
         assert store.get_credential(VAULT, SYSTEM) == {"token": "from-vault"}
     finally:
         home.chmod(0o755)
-    assert (home / "access.log").read_text() == before
+    assert not (home / "access.log").exists()
     CredentialStoreBuilder().with_vault().build().get_secret(VAULT, SYSTEM, "token")
-    assert (home / "access.log").read_text() != before                # the default writes the log
+    assert (home / "access.log").is_file()                               # the default writes the log
 
 
 def test_the_vault_argument_replaces_the_search(workdir: Path, tmp_path: Path) -> None:
@@ -348,7 +358,7 @@ def test_the_environment_gives_no_whole_credential(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("EXAMPLE_TOKEN", "t")
     with pytest.raises(SecretNotFoundError) as error:
         CredentialStoreBuilder().with_socket().with_env().build().get_credential(VAULT, SYSTEM)
-    assert error.value.reasons[1] == "environment: the environment gives no whole credential"
+    assert texts(error.value)[1] == "environment: the environment gives no whole credential"
     assert str(error.value).startswith(f"no source gives the system '{SYSTEM}' in the vault '{VAULT}':")
 
 
@@ -437,3 +447,76 @@ def test_load_refuses_a_wrong_section(section: dict[str, object], message: str) 
 def test_the_env_key_of_a_secret_is_optional() -> None:
     section = {"vault": VAULT, "secrets": {"a": {"entry": SYSTEM, "key": "token"}}}
     assert CredentialStoreBuilder().build_fake({(SYSTEM, "token"): "t"}).load(section).get("a") == "t"
+
+
+# -- the kind of each reason -------------------------------------------------------------------
+
+def test_each_reason_tells_its_source_and_its_kind(workdir: Path, start_daemon: StartDaemon) -> None:
+    start_daemon(granted={(VAULT, OTHER): {"password": "p"}})
+    socket_first = CredentialStoreBuilder().with_socket("auth.sock").with_vault().with_env({}).build()
+    error = not_found(socket_first, env="EXAMPLE_TOKEN")
+    assert [(r.source, r.kind) for r in error.reasons] == [
+        ("socket", MissKind.NOT_GRANTED), ("vault", MissKind.ABSENT), ("environment", MissKind.MISSING)]
+    assert all(isinstance(r, SourceMiss) for r in error.reasons)
+    with pytest.raises(SecretNotFoundError) as granted:
+        socket_first.get_secret(VAULT, OTHER, "token")
+    assert granted.value.reasons[0].kind is MissKind.MISSING
+    no_env = not_found(CredentialStoreBuilder().with_socket().with_env({}).build())
+    assert [r.kind for r in no_env.reasons] == [MissKind.ABSENT, MissKind.ABSENT]
+    fake = not_found(CredentialStoreBuilder().build_fake({}))
+    assert [(r.source, r.kind) for r in fake.reasons] == [("fake", MissKind.MISSING)]
+
+
+def test_a_locked_vault_differs_from_a_missing_system(workdir: Path) -> None:
+    vault_in_workdir(workdir, enrol=False)
+    locked = not_found(CredentialStoreBuilder().with_vault().build())
+    assert locked.reasons[0].kind is MissKind.LOCKED
+    other = make_vault(workdir / "other", {OTHER: {"token": "t"}})
+    missing = not_found(CredentialStoreBuilder().with_vault(other).build())
+    assert missing.reasons[0].kind is MissKind.MISSING and missing.reasons[0].source == "vault"
+    (workdir / "empty").mkdir()
+    absent = not_found(CredentialStoreBuilder().with_vault(workdir / "empty").build())
+    assert absent.reasons[0].kind is MissKind.ABSENT
+
+
+# -- entry_id ----------------------------------------------------------------------------------
+
+def test_entry_id_is_the_id_of_the_vault(workdir: Path) -> None:
+    home = vault_in_workdir(workdir)
+    store = CredentialStoreBuilder().build_default()
+    found = store.entry_id(VAULT, SYSTEM)
+    assert re.fullmatch(r"[0-9a-f]{32}", found) and SYSTEM not in found
+    assert found == vs.Store(home, recipient="here").entry_id(SYSTEM)
+    assert store.entry_id(VAULT, OTHER) not in ("", found)            # it does not tell if the system exists
+    assert CredentialStoreBuilder().with_vault(recipient="here", access_log=False).build().entry_id(VAULT, SYSTEM) \
+        == found
+
+
+def test_the_passphrase_resolves_the_entry_id(workdir: Path) -> None:
+    home = make_vault(workdir / "vaults" / VAULT, {SYSTEM: {"token": "t"}}, "here", passphrase=PASSPHRASE)
+    eid = CredentialStoreBuilder().with_vault().build().entry_id(VAULT, SYSTEM)
+    assert vs.Store(home, PASSPHRASE).get_system(eid).name == SYSTEM
+
+
+def test_entry_id_gives_an_empty_text_and_never_raises(workdir: Path, tmp_path: Path) -> None:
+    vault_in_workdir(workdir, enrol=False)
+    assert CredentialStoreBuilder().with_vault().build().entry_id(VAULT, SYSTEM) == ""          # locked
+    assert CredentialStoreBuilder().with_vault().build().entry_id("vault-other", SYSTEM) == ""  # not found
+    assert CredentialStoreBuilder().build_fake({(SYSTEM, "t"): "v"}).entry_id(VAULT, SYSTEM) == ""   # no vault source
+    assert CredentialStoreBuilder().with_env({}).build().entry_id(VAULT, SYSTEM) == ""
+    store = CredentialStoreBuilder().with_vault(make_vault(tmp_path / "open", {})).build()
+    for vault, system in (("../x", SYSTEM), (VAULT, ""), (VAULT, "a\nb"), (VAULT, "x" * 300)):
+        assert store.entry_id(vault, system) == ""
+
+
+# -- maya_auth.testing -------------------------------------------------------------------------
+
+def test_the_test_vault_opens_with_its_clone_key(tmp_path: Path) -> None:
+    home = make_vault(tmp_path / "vault-example", {SYSTEM: {"token": "t", "user": "u"}}, recipient="ci-runner")
+    assert (home / "clone.ci-runner.key").is_file() and not (home / "access.log").exists()
+    store = CredentialStoreBuilder().with_vault(home, recipient="ci-runner").build()
+    assert store.get_credential(VAULT, SYSTEM) == {"token": "t", "user": "u"}
+    locked = make_vault(tmp_path / "locked", {SYSTEM: {"token": "t"}}, recipient=None)
+    assert not list(locked.glob("clone.*.key"))
+    with pytest.raises(CredentialStoreError, match="cannot be made"):
+        make_vault(home, {})                                             # a vault exists there already

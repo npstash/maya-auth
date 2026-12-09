@@ -48,6 +48,17 @@ class SourceCredentialStore(CredentialStore):
         finally:
             chain.close()
 
+    def entry_id(self, vault: str, system: str) -> str:
+        try:
+            check_credential_query(CredentialQuery(vault, system))
+        except CredentialStoreError:
+            return ""
+        for source in self._sources:
+            found = source.entry_id(vault, system)
+            if found is not None:
+                return found
+        return ""
+
     def load(self, section: Mapping[str, object]) -> LoadedSecrets:
         queries = parse_section(section)
         chain = SourceChain(self._sources)

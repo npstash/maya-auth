@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from maya_auth.errors import MissKind
+
 
 @dataclass(frozen=True)
 class SecretQuery:
@@ -32,6 +34,7 @@ class Miss:
     `enrol_hint` is a command that enrols this clone. It is set only if a vault home exists and does not open.
     """
 
+    kind: MissKind
     reason: str
     enrol_hint: str | None = None
 
@@ -62,6 +65,12 @@ class Source(ABC):
     @abstractmethod
     def lookup(self) -> Lookup:
         """A new lookup for one read."""
+
+    def entry_id(self, vault: str, system: str) -> str | None:
+        """The entry ID of the system in the vault of this source: "" if the vault is not found or does not open.
+
+        None: the source has no vault entries."""
+        return None
 
     def release(self, queries: Iterable[SecretQuery]) -> None:
         """Remove the secrets of `queries` that the source keeps outside the store, after a load."""
