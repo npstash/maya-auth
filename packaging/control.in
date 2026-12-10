@@ -1,0 +1,15 @@
+Package: maya-auth
+Version: @VERSION@
+Architecture: all
+Maintainer: npstash <45963326+npstash@users.noreply.github.com>
+Installed-Size: @INSTALLED_SIZE@
+Depends: python3 (>= 3.12), python3 (<< 3.15), python3-venv
+Recommends: bash-completion, git
+Section: utils
+Priority: optional
+Homepage: https://github.com/npstash/maya-auth
+Description: command auth: the CLI of the vault store
+ The command auth creates and opens vaults, enrols clones and reads and
+ changes the systems and secrets of a vault. The package installs the CLI
+ into /opt/maya-auth with a virtual environment that holds the wheel
+ maya-auth of the same version.

@@ -307,21 +307,30 @@ After `enrol`, `approve-enrol`, `unenrol`, `unenrol-and-rotate-master-key`,
 vault home. After `copy-system`, commit and push the target vault home. After `move-system`,
 commit and push the two vault homes. `push-enrol` does this for `enrol` and `approve-enrol`.
 
-## Command auth from a clone of this repository
+## Install the auth command
 
-`install-completion.sh` installs the command `auth` and its bash completion for the user. The command
-runs the `run.sh` of this clone:
+The apt package `maya-auth` installs the command `auth` and its bash completion. Add the package source one time:
 
 ```bash
-./install-completion.sh                  # run it again if this folder moves
-auth --vault vault-example get-system "Example API 01"
+echo 'deb [trusted=yes] https://npstash.github.io/apt stable main' | sudo tee /etc/apt/sources.list.d/npstash.list
+sudo apt update
+sudo apt install maya-auth
 ```
 
-- It writes `~/.local/bin/auth` and `~/.local/share/bash-completion/completions/auth`. It does not change `~/.bashrc`.
-- `auth` runs the `run.sh` next to the script that installed it.
-- The script replaces only its own files and the files of the earlier manual installation.
-- If `argcomplete` or the PATH entry is missing, it prints a warning and the fix.
-- The completion needs the package `bash-completion`.
+Or install the `.deb` of a release directly:
+
+```bash
+version=X.Y.Z
+curl -fLO "https://github.com/npstash/maya-auth/releases/download/maya-auth-v$version/maya-auth_${version}_all.deb"
+sudo apt install "./maya-auth_${version}_all.deb"
+```
+
+- The package needs Python 3.12 to 3.14 and `python3-venv`.
+- It installs the CLI into `/opt/maya-auth/src/` and the command `/usr/bin/auth`.
+- Its postinst makes `/opt/maya-auth/.venv` and installs the wheel `maya-auth` of the same release
+  from GitHub, and the dependencies from PyPI. The installation needs access to the two sites.
+- The bash completion is `/usr/share/bash-completion/completions/auth`. It needs the package `bash-completion`.
+- `apt remove maya-auth` also deletes `/opt/maya-auth/.venv`.
 
 ## Copy and move
 
@@ -446,3 +455,11 @@ time	vault	function	entry_id	caller
 - Library source: [src/maya_auth/](src/maya_auth/). `vault/` holds the vault store, `sources/` holds the
   sources of the credential store and the socket client.
 - CLI source: [src/maya_auth_cli/](src/maya_auth_cli/). `templates/` holds the files of a new vault.
+- Package files: [packaging/](packaging/). `packaging/build-deb.sh [OUT_DIR]` builds
+  `maya-auth_<VERSION>_all.deb` into `OUT_DIR`, default `dist/`. It needs no root. It takes the bash
+  completion from the argcomplete of `.venv/`, or of `$PYTHON`.
+- Release: push the tag `maya-auth-vX.Y.Z`. `packaging/VERSION` and the version in `pyproject.toml` must be
+  `X.Y.Z`. The workflow [release.yml](.github/workflows/release.yml) runs the tests and makes the release
+  with the wheel, the `.deb` and `SHA256SUMS`. Then it installs the `.deb` in Ubuntu 24.04 and 26.04.
+- A release is immutable. If the install test fails, the workflow writes a warning into the release notes.
+  Release a new version with the correction.

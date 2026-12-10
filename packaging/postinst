@@ -1,0 +1,38 @@
+#!/bin/sh
+# Make the virtual environment of maya-auth and install the requirements into it.
+set -e
+prefix=/opt/maya-auth
+venv="$prefix/.venv"
+
+# The major and minor version of a Python, e.g. 3.12.
+python_version() {
+    "$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])'
+}
+
+# The major and minor version that the venv was made with, from its pyvenv.cfg. Empty if unknown.
+venv_version() {
+    [ -f "$venv/pyvenv.cfg" ] || return 0
+    sed -n 's/^version\(_info\)\{0,1\} *= *\([0-9]*\.[0-9]*\).*/\2/p' "$venv/pyvenv.cfg" | head -n 1
+}
+
+case "$1" in
+    configure)
+        if [ ! -x "$venv/bin/python" ] || [ "$(venv_version)" != "$(python_version python3)" ]; then
+            rm -rf "$venv"
+            python3 -m venv "$venv"
+        fi
+        if ! "$venv/bin/python" -m pip install --no-input --disable-pip-version-check \
+                -r "$prefix/requirements.txt"; then
+            echo "maya-auth: pip could not install $prefix/requirements.txt into $venv." >&2
+            echo "maya-auth: make sure that GitHub and PyPI are reachable, then run: dpkg --configure maya-auth" >&2
+            exit 1
+        fi
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
+    *)
+        echo "postinst called with unknown argument: $1" >&2
+        exit 1
+        ;;
+esac
+exit 0

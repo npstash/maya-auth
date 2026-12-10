@@ -1,0 +1,22 @@
+#!/bin/sh
+# Delete the virtual environment of maya-auth, and the folder when it is empty.
+set -e
+prefix=/opt/maya-auth
+
+case "$1" in
+    remove|purge)
+        rm -rf "$prefix/.venv"
+        if [ -d "$prefix/src" ]; then
+            find "$prefix/src" -depth -type d -name __pycache__ -exec rm -rf {} +
+            find "$prefix/src" -depth -type d -empty -delete
+        fi
+        [ ! -d "$prefix" ] || rmdir --ignore-fail-on-non-empty "$prefix"
+        ;;
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+    *)
+        echo "postrm called with unknown argument: $1" >&2
+        exit 1
+        ;;
+esac
+exit 0

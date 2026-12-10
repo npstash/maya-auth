@@ -1,0 +1,123 @@
+name: Release
+
+# A tag maya-auth-vX.Y.Z releases the wheel maya-auth and the apt package maya-auth.
+# The tests run first on each supported Python. The tag version must equal packaging/VERSION and pyproject.toml.
+# The postinst of the .deb installs the wheel from this release. Thus the install test runs after the release.
+# Releases are immutable: if the install test fails, the release stays and gets a warning in its notes.
+
+on:
+  push:
+    tags: ['maya-auth-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: bash run.sh test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check that the tag version equals packaging/VERSION and pyproject.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(tr -d '[:space:]' < packaging/VERSION)"
+          project="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "$TAG" != "maya-auth-v$version" ] || [ "$version" != "$project" ]; then
+            echo "The tag $TAG, packaging/VERSION $version and pyproject.toml $project do not match." >&2
+            exit 1
+          fi
+      - name: Build the wheel
+        run: python -m pip wheel --no-deps --wheel-dir dist .
+      # run.sh makes .venv/ with argcomplete; build-deb.sh takes the bash completion from it.
+      - name: Build the .deb
+        run: |
+          bash run.sh --help > /dev/null
+          bash packaging/build-deb.sh dist
+      - name: Check the file names and write SHA256SUMS
+        run: |
+          version="$(tr -d '[:space:]' < packaging/VERSION)"
+          test -f "dist/maya_auth-$version-py3-none-any.whl"
+          test -f "dist/maya-auth_${version}_all.deb"
+          cd dist && sha256sum *.whl *.deb > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      # All assets go into the release when it is made: an immutable release takes no later uploads.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/*.whl dist/*.deb dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" --notes "Wheel and apt package of $TAG."
+
+  install-test:
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04']
+    steps:
+      - name: Download the .deb from the release and check its SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dist && cd dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+      - name: Install the .deb in ${{ matrix.image }} and run auth --help
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -e DEBIAN_FRONTEND=noninteractive "$IMAGE" sh -euc '
+            cd /dist
+            apt-get update
+            apt-get install -y ./maya-auth_*_all.deb
+            auth --help
+            test -f /usr/share/bash-completion/completions/auth
+          '
+
+  mark-failed:
+    needs: [release, install-test]
+    if: failure() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write a warning into the notes of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --notes "Do not use this release: the install test of the .deb failed ($RUN). Use a later version."

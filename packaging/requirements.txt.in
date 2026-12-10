@@ -1,0 +1,3 @@
+# The requirements of /opt/maya-auth/.venv. build-deb.sh writes the version into the wheel URL.
+# pip takes the other packages from the metadata of the wheel. The wheel declares each import of the CLI.
+maya-auth @ https://github.com/npstash/maya-auth/releases/download/maya-auth-v@VERSION@/maya_auth-@VERSION@-py3-none-any.whl

@@ -1,0 +1,4 @@
+#!/bin/sh
+# The command auth of the package maya-auth.
+# -P keeps the working folder out of the module path. -B writes no bytecode into /opt/maya-auth/src.
+PYTHONPATH=/opt/maya-auth/src exec /opt/maya-auth/.venv/bin/python -P -B -m maya_auth_cli "$@"
