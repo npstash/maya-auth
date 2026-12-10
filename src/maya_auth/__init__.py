@@ -12,4 +12,4 @@ from maya_auth.store import CredentialStore, LoadedSecrets
 
 __all__ = ["CredentialStore", "CredentialStoreBuilder", "CredentialStoreError", "LoadedSecrets", "MissKind",
            "SecretNotFoundError", "SourceMiss", "VaultLocator"]
-__version__ = "1.0.1"
+__version__ = "0.0.1"
