@@ -3,11 +3,11 @@
 make_vault() makes a vault for a test in a temporary folder. The vault source opens it with a
 plain clone key. The helper changes no module of maya_auth and uses no OS keyring.
 
-    from maya_auth import CredentialStoreBuilder
+    from maya_auth import CredentialStoreFactory, VaultHome
     from maya_auth.testing import make_vault
 
-    home = make_vault(tmp_path / "vaults" / "vault-example", {"Example API 01": {"token": "t1"}})
-    store = CredentialStoreBuilder().with_vault(home).build()
+    home = make_vault(home=tmp_path / "vaults" / "vault-example", systems={"Example API 01": {"token": "t1"}})
+    store = CredentialStoreFactory.vaults(homes=[VaultHome(name="vault-example", path=home)])
 """
 
 from __future__ import annotations

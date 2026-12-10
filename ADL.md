@@ -210,3 +210,11 @@
 - 20261209-10 Nestor e101c5ec0c20 The public module maya_auth.testing makes test vaults
 - 20261209-11 Nestor e101c5ec0c20 The access log has the columns date-time, vault name, function, entry ID and caller; it holds no system, secret or recipient names
 - 20261210-01 Nestor e3b882b06d06 A wheel is pinned by its release URL without a hash; the wheel repositories have immutable releases
+- 20261210-02 Nestor a0151adf6f7b CredentialStoreFactory replaces the builder with the presets default, vaults and fake; there are no locators and no load
+- 20261210-03 Nestor a0151adf6f7b CredentialStore is one concrete class; get_secret and preload take vault, system and key, or only env, which asks only the environment source
+- 20261210-04 Nestor a0151adf6f7b preload reads a secret at once, keeps the value in the store and removes env and <env>_FILE from the process environment
+- 20261210-05 Nestor a0151adf6f7b The vaults preset takes vault homes by name; another vault name is a miss of the kind absent
+- 20261210-06 Nestor a0151adf6f7b entry_id gives None when the store has no vault source, the vault does not open or a name is not valid
+- 20261210-07 Nestor a0151adf6f7b auth set-system takes --secret-file KEY=PATH and stores the content of the UTF-8 file unchanged; a key given two times is an error
+- 20261210-08 Opus-5.5 a0151adf6f7b A request with only env to a store without an environment source is a miss of the kind absent
+- 20261210-09 Opus-5.5 a0151adf6f7b The fake preset refuses two secrets with the same vault, system and key

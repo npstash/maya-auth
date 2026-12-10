@@ -524,7 +524,7 @@ class Store:
         if not top or Path(top).resolve() != self.home.resolve() or not gitcmd.output(self.home, "rev-parse", "@{u}"):
             return []   # not a repository with an upstream: nothing to check
         rel = [p.relative_to(self.home).as_posix() for p in files]
-        return gitcmd.output(self.home, "ls-tree", "--name-only", "@{u}", "--", *rel).split()
+        return (gitcmd.output(self.home, "ls-tree", "--name-only", "@{u}", "--", *rel) or "").split()
 
     def delete_private_clone_key(self, name: str | None = None) -> str:
         """Delete the private key of `name` (default: this clone). The provider entry stays.

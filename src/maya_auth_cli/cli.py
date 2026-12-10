@@ -11,8 +11,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from maya_auth.locator import SearchLocator, default_locator
-from maya_auth.vault import access_log, terminal
+from maya_auth.vault import access_log, search, terminal
 from maya_auth.vault.errors import CredentialError
 from maya_auth.vault.keyfiles import key_provider
 from maya_auth.vault.model import Credential, check_name
@@ -32,15 +31,15 @@ def yes(question: str, default: bool) -> bool:
 
 def known_vaults() -> list[str]:
     """The folders in `vaults/` of the working folder and its parents."""
-    return SearchLocator(Path.cwd()).known()
+    return search.known_vaults(start=Path.cwd())
 
 
 def find_vault(name: str) -> Path:
     """The vault home of the vault `name`."""
-    locator = default_locator()
-    home = locator.locate(check_name(name, "vault"))
+    start = Path.cwd()
+    home = search.find_home(start=start, vault=check_name(name, "vault"))
     if home is None:
-        raise CredentialError(f"the vault {name} is not found: {locator.missing(name)}\n"
+        raise CredentialError(f"the vault {name} is not found: {search.not_found(start=start, vault=name)}\n"
                               "give the vault home with --vault-home DIR")
     return home
 
@@ -115,6 +114,37 @@ def _enrol_cli(store: Store, name: str | None, choice: str = "auto") -> None:
               f"`approve-enrol {name}` in a trusted clone")
 
 
+def _split(option: str, item: str, value_name: str) -> tuple[str, str]:
+    """The key and the value of an option value KEY=VALUE."""
+    key, sep, value = item.partition("=")
+    if not sep or not key:
+        raise CredentialError(f"{option} expects KEY={value_name}")
+    return key, value
+
+
+def _read_secret_file(key: str, path: str) -> str:
+    """The content of the file `path`, read as UTF-8 and not changed."""
+    try:
+        return Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        raise CredentialError(f"the file of the secret {key!r} cannot be read: {reason}") from None
+
+
+def _secrets(pairs: list[str], files: list[str]) -> dict[str, str]:
+    """The secrets of --secret KEY=VALUE and --secret-file KEY=PATH. A key that is given twice is an error."""
+    given = [_split(option="--secret", item=item, value_name="VALUE") for item in pairs]
+    for item in files:
+        key, path = _split(option="--secret-file", item=item, value_name="PATH")
+        given.append((key, _read_secret_file(key=key, path=path)))
+    secrets: dict[str, str] = {}
+    for key, value in given:
+        if key in secrets:
+            raise CredentialError(f"the secret {key!r} is given more than one time")
+        secrets[key] = value
+    return secrets
+
+
 def _recommend_rotation(vault: str | None, home: str | None, what: str) -> None:
     """Tell the user to rotate the master key after a removal. The CLI does not rotate."""
     where = ["--vault", vault] if vault else ["--vault-home", home or ""]
@@ -183,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--url")
     p.add_argument("--info", action="append", help="authority_info line (repeatable)")
     p.add_argument("--secret", action="append", default=[], metavar="KEY=VALUE")
+    p.add_argument("--secret-file", action="append", default=[], metavar="KEY=PATH",
+                   help="the content of the file PATH, read as UTF-8, is the value of KEY (repeatable)")
     p = sub.add_parser("delete-system", help="delete a system")
     p.add_argument("system")
     p = sub.add_parser("rename-system", help="rename a system")
@@ -280,10 +312,8 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "get-secret":
             print(store.get_secret(a.system, a.key))
         elif a.cmd == "set-system":
-            pairs = [s.partition("=") for s in a.secret]
-            if any(not sep or not k for k, sep, _ in pairs):
-                raise CredentialError("--secret expects KEY=VALUE")
-            store.set_system(a.system, a.url, a.info, {k: v for k, _, v in pairs})
+            store.set_system(system=a.system, url=a.url, authority_info=a.info,
+                             secrets=_secrets(pairs=a.secret, files=a.secret_file))
             print(f"stored {a.system!r}")
         elif a.cmd == "delete-system":
             store.delete_system(a.system)

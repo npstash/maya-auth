@@ -8,13 +8,13 @@ from pathlib import Path
 from maya_auth.vault.errors import CredentialError
 
 
-def output(cwd: Path, *args: str) -> str:
-    """The output of a git command, or "" if git or the repository is missing."""
+def output(cwd: Path, *args: str) -> str | None:
+    """The output of a git command without the outer white space, or None if git or the command fails."""
     try:
         done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout.strip() if done.returncode == 0 else ""
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
 
 
 def run(cwd: Path, *args: str) -> str:

@@ -432,6 +432,33 @@ def test_error_messages(home: Path) -> None:
         vs.Store(home).get_credential(SYS)  # neither a clone key nor a passphrase
 
 
+def test_set_system_reads_a_secret_file(home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    vs.Store(vault_home=home, passphrase=PW).enrol(name="here", provider=None)
+    key = tmp_path / "id_ed25519"
+    content = "-----BEGIN KEY-----\r\n  line ä \n-----END KEY-----\n\n"
+    key.write_bytes(content.encode("utf-8"))
+
+    def run(*a: str) -> int:
+        return cli.main(argv=["--vault-home", str(home), *a])
+
+    assert run("set-system", SYS, "--secret", "user=u", "--secret-file", f"key={key}",
+               "--secret-file", f"other={key}") == 0
+    secrets = vs.Store(vault_home=home).get_credential(system=SYS).secrets()
+    assert dict(secrets) == {"user": "u", "key": content, "other": content}     # the content is not changed
+    capsys.readouterr()
+    for args, message in ((["--secret-file", f"key={key}", "--secret-file", f"key={key}"], "'key' is given more than one time"),
+                          (["--secret", "key=v", "--secret-file", f"key={key}"], "'key' is given more than one time"),
+                          (["--secret", "k=a", "--secret", "k=b"], "'k' is given more than one time"),
+                          (["--secret-file", str(key)], "--secret-file expects KEY=PATH"),
+                          (["--secret-file", f"key={tmp_path / 'missing'}"], "the file of the secret 'key' cannot be read")):
+        assert run("set-system", SYS, *args) == 1
+        assert message in capsys.readouterr().err
+    key.write_bytes(b"\xff\xfe")
+    assert run("set-system", SYS, "--secret-file", f"key={key}") == 1
+    assert "UnicodeDecodeError" in capsys.readouterr().err
+    assert dict(vs.Store(vault_home=home).get_credential(system=SYS).secrets())["key"] == content
+
+
 def test_cli(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     vs.Store(home, PW).enrol("here", None)                 # the CLI opens the vault with this key
     def run(*a: str) -> int:
@@ -634,7 +661,7 @@ def git(cwd: Path, *args: str) -> None:
 
 
 def test_a_request_has_an_inf_file_that_approve_shows(home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gitcmd, "output", lambda *a: "")         # tmp_path is in this repository
+    monkeypatch.setattr(gitcmd, "output", lambda *a: None)         # tmp_path is in this repository
     vs.Store(home, PW).enrol("trusted", None)
     new = clone(home, tmp_path / "new")
     name, fp, _ = vs.Store(new).enrol("req", None)
@@ -1231,11 +1258,11 @@ def test_backups_go_to_the_backup_folder_not_the_vault(home: Path, tmp_path: Pat
 
 def test_the_default_backup_folder_is_above_the_vault_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(vs, "BACKUPS", None)
-    monkeypatch.setattr(gitcmd, "output", lambda *a: "")         # tmp_path can be in a repository
+    monkeypatch.setattr(gitcmd, "output", lambda *a: None)         # tmp_path can be in a repository
     home = tmp_path / "vaults" / "vault-x"
     assert vs.backup_folder(home) == tmp_path / "vaults" / ".local_assets" / "maya-auth-backups"
     root = tmp_path / "root"
-    monkeypatch.setattr(clone_info, "root_repo", lambda h: root)
+    monkeypatch.setattr(clone_info, "root_repo", lambda home: root)
     assert vs.backup_folder(root / "vaults" / "vault-x") == root / ".local_assets" / "maya-auth-backups"
 
 

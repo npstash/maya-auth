@@ -4,7 +4,7 @@ This repository holds two Python packages and one protocol:
 
 | Part | Folder | Content | Delivery |
 | --- | --- | --- | --- |
-| `maya_auth` | [src/maya_auth/](src/maya_auth/) | The library: the credential store, its builder and sources, the vault store, the socket client | The wheel `maya-auth` |
+| `maya_auth` | [src/maya_auth/](src/maya_auth/) | The library: the credential store, its factory and sources, the vault store, the socket client | The wheel `maya-auth` |
 | `maya_auth_cli` | [src/maya_auth_cli/](src/maya_auth_cli/) | The command `auth` (the vault CLI) and the files that `create-vault` copies into a new vault | The apt package `maya-auth` installs it next to the wheel |
 | Protocol | [secrets.openrpc.json](secrets.openrpc.json) | The protocol between the credential store and a credential daemon | — |
 
@@ -21,18 +21,22 @@ not select a source. Code, skills and rules hold no vault name and no system nam
 arguments or from its configuration.
 
 ```python
-from maya_auth import CredentialStoreBuilder
+from maya_auth import CredentialStoreFactory
 
-store = CredentialStoreBuilder().build_default()
-token = store.get_secret("vault-example", "Example API 01", "token", env="EXAMPLE_API_TOKEN")
+store = CredentialStoreFactory.default()
+token = store.get_secret(vault="vault-example", system="Example API 01", key="token", env="EXAMPLE_API_TOKEN")
 ```
 
 `env` is optional. It gives an environment variable for the environment source.
 
+- Give `vault`, `system` and `key` together. Or give only `env`: then only the environment source
+  is asked, e.g. `store.get_secret(env="EXAMPLE_API_TOKEN")`.
+- Each other combination of the arguments raises `CredentialStoreError`.
+
 `get_credential` gives each secret of one system as an immutable map, e.g. for a credential daemon:
 
 ```python
-secrets = store.get_credential("vault-example", "Example API 01")   # {"token": ..., "user": ...}
+secrets = store.get_credential(vault="vault-example", system="Example API 01")   # {"token": ..., "user": ...}
 ```
 
 The environment source does not take part in `get_credential`. Its reason is "the environment gives
@@ -40,23 +44,22 @@ no whole credential".
 
 ### Sources
 
-The default preset `build_default(socket=None)` asks these sources in this order:
+The preset `CredentialStoreFactory.default(socket=None)` asks these sources in this order:
 
 1. **Socket:** a credential daemon on a Unix socket, through [secrets.openrpc.json](secrets.openrpc.json).
-   The socket path is the argument `socket`, else the variable `AUTH_TRANSPORT_SOCKET`. Without both, the
-   store has no socket. The tool has no default socket path.
+   The socket path is the argument `socket` if it is not empty, else the variable `AUTH_TRANSPORT_SOCKET`.
+   Without both, the store has no socket source. The tool has no default socket path.
 2. **Vault:** the vault home of the vault name, opened with a clone key of this clone. See "Finding the vault".
 3. **Environment:** the variable `env`, else the file that the variable `<env>_FILE` gives.
 
-`get_secret`, `get_credential` and `load` use the same order and the same rules. The store asks the next source in these cases. It stops in the other cases:
+`get_secret`, `preload` and `get_credential` use the same order and the same rules. The store asks the next source in these cases. It stops in the other cases:
 
 | Case | Result |
 | --- | --- |
-| No socket is configured | Next source |
 | The socket gives "not granted" (`-32001`) | Next source |
 | The socket gives "failed" (`-32002`), another error or a damaged response | Stop with an error |
 | The socket cannot be used, e.g. no daemon or a timeout | Stop with an error |
-| No vault home is found | Next source |
+| No vault home is found, or the vault name is not in the vault homes of the preset | Next source |
 | The vault home exists and does not open | Next source |
 | The vault opens, and the system or the secret key is missing | Next source |
 | The environment variable is not set | End of the search |
@@ -85,54 +88,43 @@ show the name and does not tell if the system exists. An admin finds the system 
 `auth --vault <vault> get-system <ID>`. This needs the passphrase.
 
 - Only the vault source gives the ID.
-- The result is `""` if the store has no vault source, the vault is not found or does not open,
+- The result is `None` if the store has no vault source, the vault is not found or does not open,
   or a name is not valid. `entry_id` never raises an error for these cases.
 
-### Configuration of a service
+### Preload
 
-A service gives its `credentials` section to `load()`. The store reads each secret at once:
-
-```yaml
-credentials:
-  vault: vault-example
-  secrets:
-    api_token: {entry: "Example API 01", key: "token", env: "EXAMPLE_API_TOKEN"}
-    db_password: {entry: "Example DB 01", key: "password"}
-```
+`preload` reads a secret at once and keeps its value in the store. It takes the same arguments as `get_secret`:
 
 ```python
-secrets = CredentialStoreBuilder().build_default().load(config["credentials"])
-token = secrets.get("api_token")
+store = CredentialStoreFactory.default()
+store.preload(vault="vault-example", system="Example API 01", key="token", env="EXAMPLE_API_TOKEN")
+store.preload(env="EXAMPLE_DB_PASSWORD")
+token = store.get_secret(vault="vault-example", system="Example API 01", key="token")   # the kept value
 ```
 
-- `vault` and `secrets` are necessary. Each secret needs `entry` and `key`. `env` is optional.
-- Another key in the section is an error, also the key of the earlier daemon configuration.
-- After the read, `load()` removes each variable `env` of the section, and its `<env>_FILE`, from the
-  environment source. Thus the child processes do not get the secrets. If the read fails, the
-  variables stay.
-- `load()` sends one request for each system on one socket connection. It opens each vault one time.
+- After the read, `preload` removes the variable `env` and `<env>_FILE` from the process environment.
+  Thus the child processes do not get the secret. Only the environment source removes them.
+- If no source gives the secret, `preload` raises `SecretNotFoundError` at once. Then the variables stay.
+- `get_secret` gives the kept value of a preloaded secret without a new read.
 
-### Builder
+### Factory
 
-The presets give a finished store. The steps give a store with the sources in the order of the calls:
+Each preset of `CredentialStoreFactory` gives a finished store:
 
 ```python
-CredentialStoreBuilder().build_default(socket=None)          # socket, vault, environment
-CredentialStoreBuilder().build_fake({("Example API 01", "token"): "t1"})   # fixed values for tests
-CredentialStoreBuilder().with_socket(path=None).with_vault(locator=None).with_env(environ=None).build()
-CredentialStoreBuilder().with_vault(recipient="service-host1", access_log=False).build()
-CredentialStoreBuilder().with_vault().with_fake({("Example API 01", "token"): "t1"}).build()
+CredentialStoreFactory.default(socket=None)                      # socket, vault, environment
+CredentialStoreFactory.vaults(homes=None, recipient=None, access_log=True)   # only the vault source
+CredentialStoreFactory.fake(secrets=[FakeSecret(vault="vault-example", system="Example API 01",
+                                                key="token", value="t1")])   # fixed values for tests
 ```
 
-- Each step can occur one time. `with_fake` can be combined with the other steps.
-- `with_vault(locator)`: a `VaultLocator`, or a vault home for each vault name. Without it, see "Finding the vault".
-- `with_vault(recipient=NAME)`: only the clone key `clone.NAME.key` opens the vault. The other key files are ignored.
-- `with_vault(access_log=False)`: the store writes no line into `access.log`, e.g. for a vault home that is read-only.
-- `build_default` uses the defaults: the search, each clone key, and the access log.
-- `with_env(environ)`: a mutable mapping. Without it, the store uses `os.environ`.
-- The fake source ignores the vault name. Use `build_fake` in the unit tests of a service.
-  [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake
-  preset and against a temporary vault.
+- `vaults(homes=[VaultHome(name=..., path=...)])`: only these vault names exist. Each other vault name is a
+  miss of the kind `ABSENT`. Without `homes`, see "Finding the vault".
+- `vaults(recipient=NAME)`: only the clone key `clone.NAME.key` opens the vault. The other key files are ignored.
+- `vaults(access_log=False)`: the store writes no line into `access.log`, e.g. for a vault home that is read-only.
+- `default` uses the defaults: the search, each clone key, and the access log.
+- Use `fake` in the unit tests of a service. [tests/test_store_contract.py](tests/test_store_contract.py)
+  runs the same cases against the fake preset and against a temporary vault.
 
 ### Test vaults
 
@@ -140,12 +132,12 @@ CredentialStoreBuilder().with_vault().with_fake({("Example API 01", "token"): "t
 integration test of the vault source. It changes no module of `maya_auth` and uses no OS keyring.
 
 ```python
-from maya_auth import CredentialStoreBuilder
+from maya_auth import CredentialStoreFactory, VaultHome
 from maya_auth.testing import make_vault
 
-home = make_vault(tmp_path / "vaults" / "vault-example", {"Example API 01": {"token": "t1"}},
+home = make_vault(home=tmp_path / "vaults" / "vault-example", systems={"Example API 01": {"token": "t1"}},
                   recipient="test-clone")
-store = CredentialStoreBuilder().with_vault(home, recipient="test-clone").build()
+store = CredentialStoreFactory.vaults(homes=[VaultHome(name="vault-example", path=home)], recipient="test-clone")
 ```
 
 - `home` is the vault home. It must not hold a vault.
@@ -160,10 +152,10 @@ The package exports only these names:
 
 | Name | Kind |
 | --- | --- |
-| `CredentialStore` | Interface: `get_secret(vault, system, key, env=None)`, `get_credential(vault, system)`, `entry_id(vault, system)`, `load(section)` |
-| `CredentialStoreBuilder` | The presets and the steps |
-| `LoadedSecrets` | Interface: `get(name)`, the result of `load()` |
-| `VaultLocator` | Interface: `locate(vault)`, gives the vault home or `None` |
+| `CredentialStore` | The store: `get_secret(vault=None, system=None, key=None, env=None)`, `preload(...)` with the same arguments, `get_credential(vault, system)`, `entry_id(vault, system)` |
+| `CredentialStoreFactory` | The presets `default(socket=None)`, `vaults(homes=None, recipient=None, access_log=True)`, `fake(secrets)` |
+| `VaultHome` | A frozen record: `name`, `path`. The vault home of one vault name for `vaults(homes=...)` |
+| `FakeSecret` | A frozen record: `vault`, `system`, `key`, `value`. One secret for `fake(secrets)` |
 | `CredentialStoreError` | The error of the store |
 | `SecretNotFoundError` | A `CredentialStoreError`: no source gives the secret. `reasons`: a tuple of `SourceMiss` |
 | `SourceMiss` | The reason of one source: `source`, `kind`, `text` |
@@ -176,8 +168,7 @@ The module `maya_auth.testing` is public too: see "Test vaults". The other modul
 Each vault is a repository `vault-<name>` in the folder `vaults/`.
 
 - The store and `auth --vault NAME` search `vaults/NAME` in the working folder, then in each parent folder.
-- An argument replaces the search: `with_vault(locator)` in Python, `--vault-home DIR` in the CLI.
-  `locator` is a `VaultLocator` or a vault home path.
+- An argument replaces the search: `CredentialStoreFactory.vaults(homes=...)` in Python, `--vault-home DIR` in the CLI.
 - No environment variable selects the vault home.
 - The CLI has no default vault. Without `--vault` and `--vault-home`, it stops and gives the folders of
   `vaults/` that it finds.
@@ -286,7 +277,7 @@ auth sync                              # apply the edit files
 auth get-system SYSTEM                 # url, secret names, authority info; no values
                                        # SYSTEM: name, entry ID or encrypted name; the last two need the passphrase
 auth get-secret SYSTEM KEY             # print one secret value
-auth set-system SYSTEM [--url U] [--info LINE ...] [--secret KEY=VALUE ...]
+auth set-system SYSTEM [--url U] [--info LINE ...] [--secret KEY=VALUE ...] [--secret-file KEY=PATH ...]
 auth delete-system SYSTEM
 auth rename-system SYSTEM NEW
 auth rename-secret SYSTEM OLD NEW
@@ -295,6 +286,9 @@ auth move-system SYSTEM --to-vault NAME    # copy, then delete in this vault
 auth --vault-home DIR ...
 auth --vault NAME ...
 ```
+
+`set-system --secret-file KEY=PATH` reads the file `PATH` as UTF-8. The content, unchanged, is the value of
+`KEY`, e.g. a private key with its line ends. A key that is given two times is an error, also with `--secret`.
 
 `delete-keyring-secret` and `delete-all-keyring-secrets` also stop the key files of the same
 recipients in other vault clones: one provider entry serves each vault.

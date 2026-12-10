@@ -9,7 +9,7 @@ from enum import Enum
 class CredentialStoreError(RuntimeError):
     """The credential store cannot give a secret.
 
-    Examples: a wrong argument, a wrong configuration section, a source that stops the search.
+    Examples: a wrong argument, a source that stops the search.
     """
 
 

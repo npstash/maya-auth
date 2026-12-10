@@ -15,44 +15,41 @@ SOCKET_VARIABLE = "AUTH_TRANSPORT_SOCKET"
 class _SocketLookup(Lookup):
     name = "socket"
 
-    def __init__(self, path: Path | None, timeout_s: float) -> None:
-        self._client = SecretsClient(path, timeout_s) if path is not None else None
-        self._systems: dict[tuple[str, str], dict[str, str] | None] = {}
+    def __init__(self, path: Path, timeout_s: float) -> None:
+        self._client = SecretsClient(path=path, timeout_s=timeout_s)
+        self._systems: dict[CredentialQuery, dict[str, str] | None] = {}
 
-    def _secrets(self, vault: str, system: str) -> dict[str, str] | Miss:
+    def _secrets(self, query: CredentialQuery) -> dict[str, str] | Miss:
         """The secrets of the system, asked one time in this read, or the Miss."""
-        if self._client is None:
-            return Miss(MissKind.ABSENT, f"no socket is configured: give the socket path or set {SOCKET_VARIABLE}")
-        if (vault, system) not in self._systems:
-            self._systems[(vault, system)] = self._client.get(vault, system)
-        secrets = self._systems[(vault, system)]
+        if query not in self._systems:
+            self._systems[query] = self._client.get(vault=query.vault, entry=query.system)
+        secrets = self._systems[query]
         if secrets is None:
-            return Miss(MissKind.NOT_GRANTED, "the daemon gave 'not granted' for the vault or the system")
+            return Miss(kind=MissKind.NOT_GRANTED, reason="the daemon gave 'not granted' for the vault or the system")
         return secrets
 
     def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
-        return self._secrets(query.vault, query.system)
+        return self._secrets(query=query)
 
     def find(self, query: SecretQuery) -> str | Miss:
-        secrets = self._secrets(query.vault, query.system)
+        secrets = self._secrets(query=CredentialQuery(vault=query.vault, system=query.system))
         if isinstance(secrets, Miss):
             return secrets
         value = secrets.get(query.key)
         if not value:
-            return Miss(MissKind.MISSING, f"the daemon gave no value for the secret {query.key!r}")
+            return Miss(kind=MissKind.MISSING, reason=f"the daemon gave no value for the secret {query.key!r}")
         return value
 
     def close(self) -> None:
-        if self._client is not None:
-            self._client.close()
+        self._client.close()
 
 
 class SocketSource(Source):
-    """Asks the daemon on the socket `path`. Without a path, each query goes to the next source."""
+    """Asks the daemon on the socket `path`."""
 
-    def __init__(self, path: Path | None, timeout_s: float = TIMEOUT_S) -> None:
+    def __init__(self, path: Path, timeout_s: float = TIMEOUT_S) -> None:
         self._path = path
         self._timeout_s = timeout_s
 
     def lookup(self) -> Lookup:
-        return _SocketLookup(self._path, self._timeout_s)
+        return _SocketLookup(path=self._path, timeout_s=self._timeout_s)

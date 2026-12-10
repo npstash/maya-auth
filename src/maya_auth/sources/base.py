@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from maya_auth.errors import MissKind
@@ -17,6 +17,13 @@ class SecretQuery:
     system: str
     key: str
     env: str | None = None
+
+
+@dataclass(frozen=True)
+class EnvQuery:
+    """One secret that only the environment source gives: the environment variable."""
+
+    env: str
 
 
 @dataclass(frozen=True)
@@ -40,7 +47,7 @@ class Miss:
 
 
 class Lookup(ABC):
-    """The search of one source in one read. A read is one get_secret or one load.
+    """The search of one source in one read. A read is one get_secret or one preload.
 
     A lookup can keep a connection or an open vault between the queries of one read.
     """
@@ -67,10 +74,10 @@ class Source(ABC):
         """A new lookup for one read."""
 
     def entry_id(self, vault: str, system: str) -> str | None:
-        """The entry ID of the system in the vault of this source: "" if the vault is not found or does not open.
+        """The entry ID of the system in the vault of this source.
 
-        None: the source has no vault entries."""
+        None: the source has no vault entries, or the vault is not found or does not open."""
         return None
 
-    def release(self, queries: Iterable[SecretQuery]) -> None:
-        """Remove the secrets of `queries` that the source keeps outside the store, after a load."""
+    def release(self, env: str) -> None:
+        """Remove the secret of the variable `env` that the source keeps outside the store, after a preload."""

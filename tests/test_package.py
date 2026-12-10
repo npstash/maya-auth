@@ -23,7 +23,7 @@ def project() -> dict[str, object]:
 
 def test_the_version_and_the_dependencies_match() -> None:
     meta = project()
-    assert meta["name"] == "maya-auth" and meta["version"] == maya_auth.__version__ == "0.0.1"
+    assert meta["name"] == "maya-auth" and meta["version"] == maya_auth.__version__ == "0.0.2"
     pins = [line.strip() for line in (ROOT / "requirements.txt").read_text().splitlines()
             if line.strip() and not line.startswith("#")]
     assert meta["dependencies"] == pins
@@ -34,22 +34,22 @@ def test_the_wheel_holds_only_the_library(tmp_path: Path) -> None:
     shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(".venv", ".local_assets", ".git", "build", "*.egg-info"))
     subprocess.run([sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "--no-build-isolation",
                     "-w", str(tmp_path / "dist"), str(source)], check=True, cwd=tmp_path, capture_output=True)
-    [wheel] = (tmp_path / "dist").glob("maya_auth-0.0.1-*.whl")
+    [wheel] = (tmp_path / "dist").glob("maya_auth-0.0.2-*.whl")
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
     for name in ("maya_auth/__init__.py", "maya_auth/py.typed", "maya_auth/vault/store.py", "maya_auth/testing.py",
                  "maya_auth/sources/secrets_client.py"):
         assert name in names, name
-    assert all(n.startswith(("maya_auth/", "maya_auth-0.0.1.dist-info/")) for n in names), names
+    assert all(n.startswith(("maya_auth/", "maya_auth-0.0.2.dist-info/")) for n in names), names
     assert not any("templates" in n or n.endswith("/cli.py") or "maya_auth_cli" in n for n in names), names
-    assert "maya_auth-0.0.1.dist-info/entry_points.txt" not in names
+    assert "maya_auth-0.0.2.dist-info/entry_points.txt" not in names
 
 
 def test_the_library_does_not_import_the_cli() -> None:
     found = [str(p.relative_to(ROOT)) for p in (ROOT / "src" / "maya_auth").rglob("*.py")
              if "maya_auth_cli" in p.read_text()]
     assert found == []
-    code = "import sys, maya_auth, maya_auth.builder, maya_auth.sources.vault_source; " \
+    code = "import sys, maya_auth, maya_auth.factory, maya_auth.sources.vault_source; " \
            "print('maya_auth_cli' in sys.modules)"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, check=True)

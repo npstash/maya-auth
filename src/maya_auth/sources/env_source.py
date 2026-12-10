@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Mapping
 from pathlib import Path
 
 from maya_auth.errors import MissKind
@@ -12,49 +12,47 @@ from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, S
 FILE_SUFFIX = "_FILE"
 
 
+def read_variable(variable: str) -> str | Miss:
+    """The value of `variable` in the process environment, or of the file that `<variable>_FILE` gives."""
+    value = os.environ.get(variable)
+    file = os.environ.get(variable + FILE_SUFFIX)
+    if value and file:
+        return Miss(kind=MissKind.MISSING, reason=f"{variable} and {variable}{FILE_SUFFIX} are both set: set only one")
+    if file:
+        try:
+            value = Path(file).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+            return Miss(kind=MissKind.MISSING, reason=f"the file of {variable}{FILE_SUFFIX} cannot be read: {reason}")
+    if not value:
+        return Miss(kind=MissKind.MISSING, reason=f"{variable} and {variable}{FILE_SUFFIX} are not set or empty")
+    return value
+
+
 class _EnvLookup(Lookup):
     name = "environment"
 
-    def __init__(self, environ: MutableMapping[str, str]) -> None:
-        self._environ = environ
-
     def find(self, query: SecretQuery) -> str | Miss:
-        variable = query.env
-        if not variable:
-            return Miss(MissKind.ABSENT, "no environment variable is given")
-        value = self._environ.get(variable)
-        file = self._environ.get(variable + FILE_SUFFIX)
-        if value and file:
-            return Miss(MissKind.MISSING, f"{variable} and {variable}{FILE_SUFFIX} are both set: set only one")
-        if file:
-            try:
-                value = Path(file).read_text(encoding="utf-8").strip()
-            except (OSError, UnicodeDecodeError) as exc:
-                reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
-                return Miss(MissKind.MISSING, f"the file of {variable}{FILE_SUFFIX} cannot be read: {reason}")
-        if not value:
-            return Miss(MissKind.MISSING, f"{variable} and {variable}{FILE_SUFFIX} are not set or empty")
-        return value
+        if not query.env:
+            return Miss(kind=MissKind.ABSENT, reason="no environment variable is given")
+        return read_variable(variable=query.env)
 
     def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
-        return Miss(MissKind.ABSENT, "the environment gives no whole credential")
+        return Miss(kind=MissKind.ABSENT, reason="the environment gives no whole credential")
 
 
 class EnvSource(Source):
-    """Reads the secrets from environment variables. `environ` is os.environ by default."""
+    """Reads the secrets from the variables of the process environment."""
 
-    def __init__(self, environ: MutableMapping[str, str] | None = None) -> None:
-        self._environ = environ
-
-    def _mapping(self) -> MutableMapping[str, str]:
-        return os.environ if self._environ is None else self._environ
+    name = _EnvLookup.name
 
     def lookup(self) -> Lookup:
-        return _EnvLookup(self._mapping())
+        return _EnvLookup()
 
-    def release(self, queries: Iterable[SecretQuery]) -> None:
-        environ = self._mapping()
-        for query in queries:
-            if query.env:
-                environ.pop(query.env, None)
-                environ.pop(query.env + FILE_SUFFIX, None)
+    def read(self, env: str) -> str | Miss:
+        """The value of the variable `env`, or a Miss."""
+        return read_variable(variable=env)
+
+    def release(self, env: str) -> None:
+        os.environ.pop(env, None)
+        os.environ.pop(env + FILE_SUFFIX, None)

@@ -1,0 +1,63 @@
+"""The presets that make a credential store."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Sequence
+from pathlib import Path
+
+from maya_auth.errors import CredentialStoreError
+from maya_auth.names import check_vault_name
+from maya_auth.records import FakeSecret, VaultHome
+from maya_auth.sources.base import Source
+from maya_auth.sources.env_source import EnvSource
+from maya_auth.sources.fake_source import FakeSource
+from maya_auth.sources.socket_source import SOCKET_VARIABLE, SocketSource
+from maya_auth.sources.vault_source import VaultSource
+from maya_auth.store import CredentialStore
+
+
+class CredentialStoreFactory:
+    """Makes a credential store. Each preset gives a finished store."""
+
+    @staticmethod
+    def default(socket: str | None = None) -> CredentialStore:
+        """The socket source, then the vault source, then the environment source.
+
+        The socket path is `socket` if it is a text that is not empty, else the variable
+        AUTH_TRANSPORT_SOCKET. Without both, the store has no socket source. The vault source
+        searches `vaults/<name>` from the working folder upwards and writes the access log.
+        """
+        path = socket if isinstance(socket, str) and socket else os.environ.get(SOCKET_VARIABLE, "")
+        sources: list[Source] = [SocketSource(path=Path(path))] if path else []
+        sources += [VaultSource(homes=None, recipient=None, access_log=True), EnvSource()]
+        return CredentialStore(sources=sources)
+
+    @staticmethod
+    def vaults(homes: Sequence[VaultHome] | None = None, recipient: str | None = None,
+               access_log: bool = True) -> CredentialStore:
+        """Only the vault source.
+
+        `homes` gives the vault home of each vault name. Another vault name is a miss of the kind
+        ABSENT. Without `homes`, the source searches `vaults/<name>` from the working folder upwards.
+        `recipient` selects the one clone key that opens the vault. `access_log=False` writes no
+        line into the access log, e.g. for a vault home that is read-only.
+        """
+        if recipient is not None:
+            check_vault_name(vault=recipient, what="recipient name")
+        found: dict[str, Path] | None = None
+        if homes is not None:
+            found = {}
+            for home in homes:
+                if not isinstance(home, VaultHome):
+                    raise CredentialStoreError(f"a vault home must be a VaultHome, not {type(home).__name__}")
+                name = check_vault_name(vault=home.name)
+                if name in found:
+                    raise CredentialStoreError(f"the vault {name} is given more than one time")
+                found[name] = Path(home.path)
+        return CredentialStore(sources=[VaultSource(homes=found, recipient=recipient, access_log=access_log)])
+
+    @staticmethod
+    def fake(secrets: Sequence[FakeSecret]) -> CredentialStore:
+        """Only the fake source: fixed values for tests."""
+        return CredentialStore(sources=[FakeSource(secrets=secrets)])

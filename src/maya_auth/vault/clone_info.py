@@ -31,17 +31,19 @@ def root_repo(home: Path) -> Path | None:
     return None
 
 
-def repo_url(root: Path) -> str:
-    """The URL of origin, else of the first remote; without credentials."""
-    remotes = gitcmd.output(root, "remote").split()
+def repo_url(root: Path) -> str | None:
+    """The URL of origin, else of the first remote; without credentials. None if there is no remote."""
+    remotes = (gitcmd.output(root, "remote") or "").split()
     if not remotes:
-        return ""
+        return None
     url = gitcmd.output(root, "remote", "get-url", "origin" if "origin" in remotes else remotes[0])
-    return re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", r"\1", url, flags=re.I)
+    if not url:
+        return None
+    return re.sub(pattern=r"^([a-z][a-z0-9+.-]*://)[^/@]*@", repl=r"\1", string=url, flags=re.I)
 
 
-def user_name() -> str:
-    """The OS user name, without environment variables (getpass.getuser() reads them)."""
+def user_name() -> str | None:
+    """The OS user name, without environment variables (getpass.getuser() reads them). None if it is not known."""
     try:
         if sys.platform == "win32":
             from os import getlogin   # GetUserNameW
@@ -50,7 +52,7 @@ def user_name() -> str:
         from pwd import getpwuid
         return getpwuid(getuid()).pw_name
     except (OSError, KeyError, ImportError):
-        return ""
+        return None
 
 
 def ip_addresses() -> list[str]:
@@ -78,8 +80,8 @@ def ip_addresses() -> list[str]:
     return [str(ip) for ip in sorted(addresses, key=lambda ip: (ip.version, ip))]
 
 
-def machine_id() -> str:
-    """A stable ID of the OS installation: /etc/machine-id, else the MachineGuid of Windows; else ""."""
+def machine_id() -> str | None:
+    """A stable ID of the OS installation: /etc/machine-id, else the MachineGuid of Windows; else None."""
     for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
         try:
             value = Path(path).read_text(errors="replace").strip()
@@ -93,8 +95,8 @@ def machine_id() -> str:
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
                 return str(winreg.QueryValueEx(key, "MachineGuid")[0])
         except OSError:
-            return ""
-    return ""
+            return None
+    return None
 
 
 def os_info() -> dict[str, str]:
@@ -120,11 +122,11 @@ def os_info() -> dict[str, str]:
 
 def clone_info(home: Path) -> dict[str, str]:
     """The facts about this clone that recipients/<name>.inf records. Empty values are dropped."""
-    root = root_repo(home)
-    url = repo_url(root) if root else ""
-    info = {"computer": socket.gethostname(), "machine_id": machine_id(), "user": user_name(), **os_info(),
-            "ip_addresses": ", ".join(ip_addresses()), "clone_path": str(root) if root else "",
-            "repository": url}
+    root = root_repo(home=home)
+    url = repo_url(root=root) if root else None
+    info: dict[str, str | None] = {
+        "computer": socket.gethostname(), "machine_id": machine_id(), "user": user_name(), **os_info(),
+        "ip_addresses": ", ".join(ip_addresses()), "clone_path": str(root) if root else None, "repository": url}
     return {k: v for k, v in info.items() if v}
 
 
