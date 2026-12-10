@@ -209,3 +209,4 @@
 - 20261209-09 Nestor e101c5ec0c20 The store gives the entry ID of a system, the vault's own ID, for audit logs; it gives an empty text when the vault does not open
 - 20261209-10 Nestor e101c5ec0c20 The public module maya_auth.testing makes test vaults
 - 20261209-11 Nestor e101c5ec0c20 The access log has the columns date-time, vault name, function, entry ID and caller; it holds no system, secret or recipient names
+- 20261210-01 Nestor e3b882b06d06 A wheel is pinned by its release URL without a hash; the wheel repositories have immutable releases

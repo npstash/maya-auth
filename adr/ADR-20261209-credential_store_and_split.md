@@ -99,8 +99,8 @@ Wheels (pip):
 
 - A GitHub Actions workflow builds each wheel for a tag `<package>-vX.Y.Z` and attaches it to a GitHub release.
   The version is in `pyproject.toml`. The workflow stops if the tag and the version are different.
-- A user of a wheel pins the release URL and its SHA-256 in `requirements.txt`. Tools on a host, services and
-  CI do the same. A wheel declares its own dependencies; pip installs them.
+- A user of a wheel pins the release URL in `requirements.txt`. Tools on a host, services and CI do the same.
+  The wheel repositories have immutable releases: a published tag and its assets cannot change. A wheel declares its own dependencies; pip installs them.
 
 apt packages:
 
