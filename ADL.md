@@ -226,3 +226,10 @@
 - 20261211-06 Opus-5.5 b068619dee19 A preset call that raises for its arguments makes no store
 - 20261211-07 Opus-5.5 b068619dee19 The preload block removes the variables of each read, also of a failed read and in a store without an environment source
 - 20261211-08 Nestor a8d90168d70b Each preset call uses up the one store of the process, also a call that raises for any reason; a later preset call raises
+- 20261211-09 Nestor 85c90f7af5b1 get_credential gives a frozen Credential with url (or None), authority_info and secrets; each call is a fresh read that the store does not keep
+- 20261211-10 Nestor 85c90f7af5b1 The fake preset takes optional FakeSystem records with url and authority_info; a system without a FakeSystem has the url None and no authority information
+- 20261211-11 Nestor 85c90f7af5b1 The vault source gives the url and the authority information of the system in the vault
+- 20261211-12 Nestor 85c90f7af5b1 The result of secrets.get is an object with url (or null), authority_info and secrets
+- 20261211-13 Opus-5.5 85c90f7af5b1 The socket client refuses a secrets.get result without url or authority_info, or with other members
+- 20261211-14 Opus-5.5 85c90f7af5b1 A FakeSystem without a FakeSecret gives a Credential without secrets
+- 20261211-15 Opus-5.5 85c90f7af5b1 The repr of a Credential does not show the secrets

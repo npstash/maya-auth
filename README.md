@@ -34,14 +34,19 @@ token = store.get_secret(vault="vault-example", system="Example API 01", key="to
   the secret from the socket source and the vault source, and does not keep the value.
 - `get_secret` never asks the environment source. Only `preload.read` reads secrets from the environment.
 
-`get_credential` gives each secret of one system as an immutable map, e.g. for a credential daemon:
+`get_credential` gives one system as a `Credential`: its url, its authority information and each secret.
 
 ```python
-secrets = store.get_credential(vault="vault-example", system="Example API 01")   # {"token": ..., "user": ...}
+cred = store.get_credential(vault="vault-example", system="Example API 01")
+cred.url              # "https://api.example.com", or None if the system has no url
+cred.authority_info   # a tuple of texts, empty if the system has none
+cred.secrets          # an immutable map: {"token": ..., "user": ...}
 ```
 
-The environment source does not take part in `get_credential`. Its reason is "the environment gives
-no whole credential".
+- Each call of `get_credential` is a fresh read. The store does not keep the result. The preload does not take part.
+- The environment source does not take part in `get_credential`. Its reason is "the environment gives
+  no whole credential".
+- The repr of a `Credential` does not show the secrets.
 
 ### Sources
 
@@ -123,13 +128,18 @@ A direct call of `CredentialStore(...)` raises `CredentialStoreError`.
 CredentialStoreFactory.default(socket=None)                      # socket, vault, environment
 CredentialStoreFactory.vaults(homes=None, recipient=None, access_log=True)   # only the vault source
 CredentialStoreFactory.fake(secrets=[FakeSecret(vault="vault-example", system="Example API 01",
-                                                key="token", value="t1")])   # fixed values for tests
+                                                key="token", value="t1")],
+                            systems=[FakeSystem(vault="vault-example", system="Example API 01",
+                                                url="https://api.example.com", authority_info=("Example",))])
 ```
 
 - `vaults(homes=[VaultHome(name=..., path=...)])`: only these vault names exist. Each other vault name is a
   miss of the kind `ABSENT`. Without `homes`, see "Finding the vault".
 - `vaults(recipient=NAME)`: only the clone key `clone.NAME.key` opens the vault. The other key files are ignored.
 - `vaults(access_log=False)`: the store writes no line into `access.log`, e.g. for a vault home that is read-only.
+- `fake(systems=[FakeSystem(...)])`: the url and the authority information of a system for `get_credential`.
+  A system without a `FakeSystem` has the url `None` and no authority information. A `FakeSystem` without
+  a `FakeSecret` gives a `Credential` with no secrets. Two `FakeSystem` records of the same system are an error.
 - `default` uses the defaults: the search, each clone key, and the access log.
 - Use `fake` in the unit tests of a service. A test that makes a store runs in its own process.
   [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake preset
@@ -163,9 +173,11 @@ The package exports only these names:
 | --- | --- |
 | `CredentialStore` | The store: `preload()`, `get_secret(vault, system, key)`, `get_credential(vault, system)`, `entry_id(vault, system)`. Only the factory makes it |
 | `Preload` | The preload block: `read(vault, system, key, env=None)` |
-| `CredentialStoreFactory` | The presets `default(socket=None)`, `vaults(homes=None, recipient=None, access_log=True)`, `fake(secrets)` |
+| `CredentialStoreFactory` | The presets `default(socket=None)`, `vaults(homes=None, recipient=None, access_log=True)`, `fake(secrets, systems=())` |
+| `Credential` | A frozen record: `url` (`str` or `None`), `authority_info` (a tuple of texts), `secrets` (an immutable map). The result of `get_credential` |
 | `VaultHome` | A frozen record: `name`, `path`. The vault home of one vault name for `vaults(homes=...)` |
 | `FakeSecret` | A frozen record: `vault`, `system`, `key`, `value`. One secret for `fake(secrets)` |
+| `FakeSystem` | A frozen record: `vault`, `system`, `url=None`, `authority_info=()`. One system for `fake(systems=...)` |
 | `CredentialStoreError` | The error of the store |
 | `SecretNotFoundError` | A `CredentialStoreError`: no source gives the secret. `reasons`: a tuple of `SourceMiss` |
 | `SourceMiss` | The reason of one source: `source`, `kind`, `text` |

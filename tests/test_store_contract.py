@@ -8,15 +8,20 @@ from __future__ import annotations
 from pathlib import Path
 
 from helpers import in_new_process, isolate, show  # noqa: F401 - fixture
-from maya_auth import CredentialStore, CredentialStoreFactory, FakeSecret, SecretNotFoundError, VaultHome
+from maya_auth import CredentialStore, CredentialStoreFactory, FakeSecret, FakeSystem, SecretNotFoundError, VaultHome
 from maya_auth.testing import make_vault
+from maya_auth.vault import store as vs
 
 VAULT = "vault-example"
 SYSTEMS = {"Example API 01": {"token": "t1", "user": "u1"}, "Example DB 01": {"password": "p1"}}
+URL = "https://api.example.com"
+AUTHORITY_INFO = ("Example authority", "Example contact")
+PASSPHRASE = "contract-passphrase"
 EXPECTED = [
     "t1", "p1",
     "not found: 1 reason", "not found: 1 reason", "not found: 1 reason",
-    "{'token': 't1', 'user': 'u1'}", "SecretNotFoundError",
+    "https://api.example.com ('Example authority', 'Example contact') {'token': 't1', 'user': 'u1'}",
+    "None () {'password': 'p1'}", "SecretNotFoundError",
     "t1", "u1",
 ]
 
@@ -32,7 +37,9 @@ def contract_cases(store: CredentialStore) -> None:
         except SecretNotFoundError as error:
             clean = "t1" not in str(error) and "u1" not in str(error)
             print(f"not found: {len(error.reasons)} reason" if clean else "a secret is in the error")
-    show(lambda: dict(store.get_credential(vault=VAULT, system="Example API 01")))
+    for system in ("Example API 01", "Example DB 01"):
+        credential = store.get_credential(vault=VAULT, system=system)
+        print(f"{credential.url} {credential.authority_info} {dict(credential.secrets)}")
     try:
         store.get_credential(vault=VAULT, system="Example Other 01")
     except SecretNotFoundError:
@@ -47,7 +54,8 @@ def contract_cases(store: CredentialStore) -> None:
 def scenario_fake() -> None:
     contract_cases(store=CredentialStoreFactory.fake(secrets=[
         FakeSecret(vault=VAULT, system=system, key=key, value=value)
-        for system, secrets in SYSTEMS.items() for key, value in secrets.items()]))
+        for system, secrets in SYSTEMS.items() for key, value in secrets.items()],
+        systems=[FakeSystem(vault=VAULT, system="Example API 01", url=URL, authority_info=AUTHORITY_INFO)]))
 
 
 def scenario_vault() -> None:
@@ -59,5 +67,7 @@ def test_the_fake_preset_keeps_the_contract(tmp_path: Path) -> None:
 
 
 def test_a_temporary_vault_keeps_the_contract(tmp_path: Path) -> None:
-    make_vault(home=tmp_path / "vaults" / VAULT, systems=SYSTEMS)
+    home = make_vault(home=tmp_path / "vaults" / VAULT, systems=SYSTEMS, passphrase=PASSPHRASE)
+    vs.Store(vault_home=home, passphrase=PASSPHRASE).set_system("Example API 01", url=URL,
+                                                               authority_info=list(AUTHORITY_INFO))
     assert in_new_process(scenario=scenario_vault, cwd=tmp_path) == EXPECTED

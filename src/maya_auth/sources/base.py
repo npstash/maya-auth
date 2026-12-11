@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from maya_auth.errors import MissKind
+from maya_auth.records import Credential
 
 
 @dataclass(frozen=True)
@@ -52,8 +52,8 @@ class Lookup(ABC):
         """Give the value, or a Miss. Raise CredentialStoreError to stop the search."""
 
     @abstractmethod
-    def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
-        """Give each secret of the system, or a Miss. Raise CredentialStoreError to stop the search."""
+    def find_credential(self, query: CredentialQuery) -> Credential | Miss:
+        """Give the system with its url, its authority information and each secret, or a Miss. Raise CredentialStoreError to stop the search."""
 
     def close(self) -> None:
         """Release the connections and the open vaults of this read."""

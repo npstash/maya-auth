@@ -8,6 +8,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from maya_auth.errors import MissKind
+from maya_auth.records import Credential
 from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 from maya_auth.vault import search
 from maya_auth.vault.errors import CredentialError
@@ -108,14 +109,16 @@ class _VaultLookup(Lookup):
             return Miss(kind=MissKind.MISSING, reason=f"the secret {query.key!r} of the system {query.system!r} is empty")
         return value
 
-    def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
+    def find_credential(self, query: CredentialQuery) -> Credential | Miss:
         store = self._open(vault=query.vault)
         if isinstance(store, Miss):
             return store
         try:
-            return MappingProxyType(dict(store.get_credential(system=query.system).secrets()))
+            found = store.get_credential(system=query.system)
         except CredentialError as exc:
             return Miss(kind=MissKind.MISSING, reason=str(exc))
+        return Credential(url=found.url or None, authority_info=tuple(found.authority_info),
+                          secrets=MappingProxyType(dict(found.secrets())))
 
     def close(self) -> None:
         self._stores.clear()

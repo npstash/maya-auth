@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import TypeVar
 
 from maya_auth.errors import SecretNotFoundError, SourceMiss
+from maya_auth.records import Credential
 from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 
 T = TypeVar("T")
@@ -59,8 +60,8 @@ class SourceChain:
         return self._search(ask=lambda lookup: lookup.find(query=query),
                             what=f"the secret {query.key!r} of the system {query.system!r} in the vault {query.vault!r}")
 
-    def find_credential(self, query: CredentialQuery) -> Mapping[str, str]:
-        """Each secret of the system. If no source gives it, raise SecretNotFoundError with each reason."""
+    def find_credential(self, query: CredentialQuery) -> Credential:
+        """The system with its url, its authority information and each secret. If no source gives it, raise SecretNotFoundError with each reason."""
         return self._search(ask=lambda lookup: lookup.find_credential(query=query),
                             what=f"the system {query.system!r} in the vault {query.vault!r}")
 

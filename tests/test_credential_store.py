@@ -15,8 +15,8 @@ import pytest
 
 from daemon_double import Answer, DaemonDouble
 from helpers import daemons, in_new_process, isolate, show, workdir  # noqa: F401 - fixtures
-from maya_auth import (CredentialStore, CredentialStoreError, CredentialStoreFactory, FakeSecret, MissKind, Preload,
-                       SecretNotFoundError, SourceMiss, VaultHome)
+from maya_auth import (Credential, CredentialStore, CredentialStoreError, CredentialStoreFactory, FakeSecret,
+                       FakeSystem, MissKind, Preload, SecretNotFoundError, SourceMiss, VaultHome)
 from maya_auth.names import check_secret_query
 from maya_auth.sources.base import CredentialQuery, SecretQuery, Source
 from maya_auth.sources.chain import SourceChain
@@ -37,15 +37,17 @@ PASSPHRASE = "test-passphrase"     # a value that no error message may show
 
 class StartDaemon(Protocol):
     def __call__(self, name: str = "auth.sock", granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
-                 failed: frozenset[str] = frozenset(), answer: Answer | None = None) -> DaemonDouble: ...
+                 failed: frozenset[str] = frozenset(), answer: Answer | None = None,
+                 systems: Mapping[tuple[str, str], tuple[str | None, tuple[str, ...]]] | None = None) -> DaemonDouble: ...
 
 
 @pytest.fixture
 def start_daemon(workdir: Path, daemons: list[DaemonDouble]) -> StartDaemon:
     """Start a daemon on the socket `name` in the working folder."""
     def start(name: str = "auth.sock", granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
-              failed: frozenset[str] = frozenset(), answer: Answer | None = None) -> DaemonDouble:
-        daemon = DaemonDouble(path=Path(name), granted=granted, failed=failed, answer=answer)
+              failed: frozenset[str] = frozenset(), answer: Answer | None = None,
+              systems: Mapping[tuple[str, str], tuple[str | None, tuple[str, ...]]] | None = None) -> DaemonDouble:
+        daemon = DaemonDouble(path=Path(name), granted=granted, failed=failed, answer=answer, systems=systems)
         daemons.append(daemon)
         return daemon
     return start
@@ -84,7 +86,7 @@ def find(sources: Sequence[Source], system: str = SYSTEM, key: str = "token", en
         chain.close()
 
 
-def find_credential(sources: Sequence[Source], system: str = SYSTEM) -> Mapping[str, str]:
+def find_credential(sources: Sequence[Source], system: str = SYSTEM) -> Credential:
     chain = SourceChain(sources=sources)
     try:
         return chain.find_credential(query=CredentialQuery(vault=VAULT, system=system))
@@ -99,6 +101,11 @@ def not_found(sources: Sequence[Source], system: str = SYSTEM, key: str = "token
     return error.value
 
 
+def described(credential: Credential) -> str:
+    """The url, the authority information and the secrets of a credential in one line."""
+    return f"{credential.url} {credential.authority_info} {dict(credential.secrets)}"
+
+
 def texts(error: SecretNotFoundError) -> tuple[str, ...]:
     """The reason of each source as the error message shows it."""
     return tuple(str(reason) for reason in error.reasons)
@@ -108,9 +115,9 @@ def texts(error: SecretNotFoundError) -> tuple[str, ...]:
 
 def test_the_package_exports_only_the_public_api() -> None:
     import maya_auth
-    assert sorted(maya_auth.__all__) == ["CredentialStore", "CredentialStoreError", "CredentialStoreFactory",
-                                         "FakeSecret", "MissKind", "Preload", "SecretNotFoundError", "SourceMiss",
-                                         "VaultHome"]
+    assert sorted(maya_auth.__all__) == ["Credential", "CredentialStore", "CredentialStoreError",
+                                         "CredentialStoreFactory", "FakeSecret", "FakeSystem", "MissKind", "Preload",
+                                         "SecretNotFoundError", "SourceMiss", "VaultHome"]
     assert issubclass(SecretNotFoundError, CredentialStoreError)
     assert {name for name in vars(CredentialStoreFactory) if not name.startswith("_")} == {"default", "vaults", "fake"}
     assert {name for name in vars(CredentialStore) if not name.startswith("_")} == {
@@ -125,10 +132,19 @@ def test_a_store_made_without_the_factory_is_refused() -> None:
 def test_the_records_are_frozen(tmp_path: Path) -> None:
     home = VaultHome(name=VAULT, path=tmp_path)
     secret = FakeSecret(vault=VAULT, system=SYSTEM, key="token", value="t")
+    system = FakeSystem(vault=VAULT, system=SYSTEM, url="https://example.com", authority_info=("a",))
+    credential = Credential(url=None, authority_info=(), secrets={"token": SECRET})
     with pytest.raises(AttributeError):
         home.name = "x"  # type: ignore[misc]
     with pytest.raises(AttributeError):
         secret.value = "x"  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        system.url = "x"  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        credential.url = "x"  # type: ignore[misc]
+    assert SECRET not in repr(credential)
+    assert (system.url, system.authority_info) == ("https://example.com", ("a",))
+    assert (FakeSystem(vault=VAULT, system=SYSTEM).url, FakeSystem(vault=VAULT, system=SYSTEM).authority_info) == (None, ())
 
 
 @pytest.mark.parametrize("vault, system, key, env", [
@@ -288,7 +304,7 @@ def test_the_environment_source_reads_the_variable_or_the_file(workdir: Path, tm
 def test_the_fake_source_gives_its_values_and_refuses_a_secret_given_two_times() -> None:
     sources = fake_sources((SYSTEM, "token", "t1"), (SYSTEM, "user", "u1"))
     assert find(sources=sources) == "t1"
-    assert find_credential(sources=sources) == {"token": "t1", "user": "u1"}
+    assert dict(find_credential(sources=sources).secrets) == {"token": "t1", "user": "u1"}
     assert texts(not_found(sources=sources, key="x")) == ("fake: no value for the secret 'x' of the system 'Example API 01'",)
     assert not_found(sources=sources, vault="vault-other").reasons[0].kind is MissKind.MISSING
     with pytest.raises(CredentialStoreError, match="more than one time"):
@@ -335,7 +351,7 @@ def test_without_the_access_log_a_read_only_vault_home_works(workdir: Path) -> N
     try:
         sources = vault_sources(homes={VAULT: home}, access_log=False)
         assert find(sources=sources) == "from-vault"
-        assert find_credential(sources=sources) == {"token": "from-vault"}
+        assert dict(find_credential(sources=sources).secrets) == {"token": "from-vault"}
     finally:
         home.chmod(0o755)
     assert not (home / "access.log").exists()
@@ -353,15 +369,15 @@ def test_the_vault_source_opens_each_vault_one_time_in_a_read(workdir: Path, mon
         real(self)
 
     monkeypatch.setattr(vs.Store, "open", open_)
-    assert find_credential(sources=vault_sources()) == {"token": "t", "user": "u"}
+    assert dict(find_credential(sources=vault_sources()).secrets) == {"token": "t", "user": "u"}
     assert len(opened) == 1
 
 
 def test_get_credential_asks_the_socket_then_the_vault(workdir: Path, start_daemon: StartDaemon) -> None:
     make_vault(home=workdir / "vaults" / VAULT, systems={SYSTEM: {"token": "t", "user": "u"}})
     start_daemon(granted={(VAULT, OTHER): {"password": "p"}})
-    assert find_credential(sources=default_sources(socket="auth.sock"), system=OTHER) == {"password": "p"}
-    assert find_credential(sources=default_sources(socket="auth.sock")) == {"token": "t", "user": "u"}
+    assert dict(find_credential(sources=default_sources(socket="auth.sock"), system=OTHER).secrets) == {"password": "p"}
+    assert dict(find_credential(sources=default_sources(socket="auth.sock")).secrets) == {"token": "t", "user": "u"}
     with pytest.raises(SecretNotFoundError) as error:
         find_credential(sources=default_sources(), system=OTHER)
     assert texts(error.value)[-1] == "environment: the environment gives no whole credential"
@@ -377,6 +393,40 @@ def test_get_credential_has_the_same_rules_of_the_search(workdir: Path, start_da
     with pytest.raises(SecretNotFoundError) as error:
         find_credential(sources=vault_sources())
     assert str(error.value).endswith(f"auth --vault-home {home} enrol")
+
+
+def test_get_credential_gives_the_url_and_the_authority_information(workdir: Path, start_daemon: StartDaemon) -> None:
+    home = make_vault(home=workdir / "vaults" / VAULT, systems={SYSTEM: {"token": "t"}, OTHER: {"password": "p"}},
+                      recipient="here", passphrase=PASSPHRASE)
+    vs.Store(vault_home=home, passphrase=PASSPHRASE).set_system(SYSTEM, url="https://vault.example.com",
+                                                               authority_info=["first", "second"])
+    start_daemon(granted={(VAULT, SYSTEM): {"token": "s"}, (VAULT, OTHER): {"password": "q"}},
+                 systems={(VAULT, SYSTEM): ("https://socket.example.com", ("socket",))})
+    fake = FakeSource(secrets=[FakeSecret(vault=VAULT, system=SYSTEM, key="token", value="f"),
+                               FakeSecret(vault=VAULT, system=OTHER, key="password", value="g")],
+                      systems=[FakeSystem(vault=VAULT, system=SYSTEM, url="https://fake.example.com",
+                                          authority_info=("fake",))])
+    assert described(credential=find_credential(sources=vault_sources())) == \
+        "https://vault.example.com ('first', 'second') {'token': 't'}"
+    assert described(credential=find_credential(sources=default_sources(socket="auth.sock"))) == \
+        "https://socket.example.com ('socket',) {'token': 's'}"
+    assert described(credential=find_credential(sources=[fake])) == "https://fake.example.com ('fake',) {'token': 'f'}"
+    assert [described(credential=find_credential(sources=sources, system=OTHER))
+            for sources in (vault_sources(), default_sources(socket="auth.sock"), [fake])] == [
+        "None () {'password': 'p'}", "None () {'password': 'q'}", "None () {'password': 'g'}"]
+
+
+def test_a_fake_system_without_secrets_gives_an_empty_map_and_is_given_only_one_time() -> None:
+    fake = FakeSource(secrets=[], systems=[FakeSystem(vault=VAULT, system=SYSTEM, url="https://fake.example.com")])
+    assert described(credential=find_credential(sources=[fake])) == "https://fake.example.com () {}"
+    with pytest.raises(SecretNotFoundError):
+        find_credential(sources=[fake], system=OTHER)
+    with pytest.raises(CredentialStoreError, match="more than one time"):
+        FakeSource(secrets=[], systems=[FakeSystem(vault=VAULT, system=SYSTEM)] * 2)
+    with pytest.raises(CredentialStoreError, match="must be a FakeSystem"):
+        FakeSource(secrets=[], systems=[FakeSecret(vault=VAULT, system=SYSTEM, key="k", value="v")])  # type: ignore[list-item]
+    with pytest.raises(CredentialStoreError, match="must be a tuple of texts"):
+        FakeSource(secrets=[], systems=[FakeSystem(vault=VAULT, system=SYSTEM, authority_info=["a"])])  # type: ignore[arg-type]
 
 
 def test_the_entry_id_is_the_id_of_the_vault(workdir: Path) -> None:
@@ -537,6 +587,32 @@ def test_get_secret_without_a_preload_reads_from_the_socket_and_the_vault_only(
     assert daemon.connections == 3                                       # a fresh value is not kept
 
 
+def scenario_credential_read() -> None:
+    store = CredentialStoreFactory.default(socket="auth.sock")
+    with store.preload() as preload:
+        preload.read(vault=VAULT, system=SYSTEM, key="token")
+    for _ in range(2):
+        credential = store.get_credential(vault=VAULT, system=SYSTEM)
+        print(isinstance(credential, Credential), described(credential=credential))
+    show(lambda: setitem(credential.secrets, "token", "x"))
+
+
+def setitem(target: object, key: str, value: str) -> None:
+    """Set `target[key]`: the call raises TypeError for an immutable map."""
+    try:
+        target[key] = value  # type: ignore[index]
+    except TypeError:
+        print("immutable")
+
+
+def test_get_credential_is_a_fresh_read_each_time(workdir: Path, start_daemon: StartDaemon) -> None:
+    daemon = start_daemon(granted={(VAULT, SYSTEM): {"token": "from-socket"}},
+                          systems={(VAULT, SYSTEM): ("https://api.example.com", ("a",))})
+    lines = in_new_process(scenario=scenario_credential_read, cwd=workdir)
+    assert lines == ["True https://api.example.com ('a',) {'token': 'from-socket'}"] * 2 + ["immutable", "None"]
+    assert daemon.connections == 3                                       # the preload, then one read for each call
+
+
 def scenario_socket_from_the_variable() -> None:
     show(lambda: CredentialStoreFactory.default().get_secret(vault=VAULT, system=SYSTEM, key="token"))
 
@@ -579,7 +655,7 @@ def scenario_vaults_store() -> None:
                                           access_log=False)
     show(lambda: store.get_secret(vault=VAULT, system=SYSTEM, key="token"))
     show(lambda: store.get_secret(vault="vault-other", system=SYSTEM, key="token"))
-    show(lambda: dict(store.get_credential(vault=VAULT, system=SYSTEM)))
+    show(lambda: described(credential=store.get_credential(vault=VAULT, system=SYSTEM)))
     show(lambda: store.entry_id(vault=VAULT, system=SYSTEM) is not None)
     show(lambda: store.entry_id(vault="vault-other", system=SYSTEM))
     show(lambda: store.entry_id(vault="../x", system=SYSTEM))
@@ -595,7 +671,7 @@ def test_the_vaults_store_has_only_the_vault_source(workdir: Path) -> None:
     lines = in_new_process(scenario=scenario_vaults_store, cwd=workdir,
                            env={"EXAMPLE_TOKEN": "from-env", "AUTH_TRANSPORT_SOCKET": "auth.sock"})
     assert lines == [
-        "from-other", "SecretNotFoundError: vault absent", "{'token': 'from-other', 'user': 'u'}", "True", "None",
+        "from-other", "SecretNotFoundError: vault absent", "None () {'token': 'from-other', 'user': 'u'}", "True", "None",
         "None", "from-other"]
     assert not (other / "access.log").exists()
 
@@ -604,7 +680,7 @@ def scenario_fake_store() -> None:
     store = CredentialStoreFactory.fake(secrets=[FakeSecret(vault=VAULT, system=SYSTEM, key="token", value="t1")])
     show(lambda: store.get_secret(vault=VAULT, system=SYSTEM, key="token"))
     show(lambda: store.get_secret(vault=VAULT, system=SYSTEM, key="user"))
-    show(lambda: dict(store.get_credential(vault=VAULT, system=SYSTEM)))
+    show(lambda: described(credential=store.get_credential(vault=VAULT, system=SYSTEM)))
     show(lambda: store.entry_id(vault=VAULT, system=SYSTEM))
     with store.preload() as preload:
         preload.read(vault=VAULT, system=SYSTEM, key="token", env="EXAMPLE_TOKEN")
@@ -615,7 +691,7 @@ def scenario_fake_store() -> None:
 
 def test_the_fake_store_has_only_the_fake_source(workdir: Path) -> None:
     assert in_new_process(scenario=scenario_fake_store, cwd=workdir, env={"EXAMPLE_TOKEN": "from-env"}) == [
-        "t1", "SecretNotFoundError: fake missing", "{'token': 't1'}", "None", "SecretNotFoundError: fake missing",
+        "t1", "SecretNotFoundError: fake missing", "None () {'token': 't1'}", "None", "SecretNotFoundError: fake missing",
         "t1", "False"]
 
 
@@ -703,7 +779,7 @@ def test_the_test_vault_opens_with_its_clone_key(tmp_path: Path) -> None:
     home = make_vault(home=tmp_path / "vault-example", systems={SYSTEM: {"token": "t", "user": "u"}},
                       recipient="ci-runner")
     assert (home / "clone.ci-runner.key").is_file() and not (home / "access.log").exists()
-    assert find_credential(sources=vault_sources(homes={VAULT: home}, recipient="ci-runner")) == {"token": "t", "user": "u"}
+    assert dict(find_credential(sources=vault_sources(homes={VAULT: home}, recipient="ci-runner")).secrets) == {"token": "t", "user": "u"}
     locked = make_vault(home=tmp_path / "locked", systems={SYSTEM: {"token": "t"}}, recipient=None)
     assert not list(locked.glob("clone.*.key"))
     with pytest.raises(CredentialStoreError, match="cannot be made"):

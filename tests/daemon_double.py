@@ -19,15 +19,18 @@ Answer = Callable[[dict[str, object]], bytes | None]
 class DaemonDouble:
     """Serves each connection on a thread, until close().
 
-    `granted`: (vault, entry) -> secrets. `failed`: the vaults that give -32002.
+    `granted`: (vault, entry) -> secrets. `systems`: (vault, entry) -> url and authority information; a granted
+    entry without it gives the url null and no authority information. `failed`: the vaults that give -32002.
     `answer`: if it gives bytes for a request, the daemon sends them as they are.
     """
 
     def __init__(self, path: Path, granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
-                 failed: frozenset[str] = frozenset(), answer: Answer | None = None) -> None:
+                 failed: frozenset[str] = frozenset(), answer: Answer | None = None,
+                 systems: Mapping[tuple[str, str], tuple[str | None, tuple[str, ...]]] | None = None) -> None:
         self.requests: list[dict[str, object]] = []
         self.connections = 0
         self._granted = dict(granted or {})
+        self._systems = dict(systems or {})
         self._failed = failed
         self._answer = answer
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -83,8 +86,9 @@ class DaemonDouble:
         secrets = self._granted.get((vault, entry))
         if secrets is None:
             return self._error(request_id, -32001, "not granted")
+        url, info = self._systems.get((vault, entry), (None, ()))
         return json.dumps({"jsonrpc": "2.0", "id": request_id,
-                           "result": {"secrets": dict(secrets)}}).encode() + b"\n"
+                           "result": {"url": url, "authority_info": list(info), "secrets": dict(secrets)}}).encode() + b"\n"
 
     def close(self) -> None:
         self._server.close()

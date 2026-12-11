@@ -9,7 +9,7 @@ from pathlib import Path
 
 from maya_auth.errors import CredentialStoreError
 from maya_auth.names import check_vault_name
-from maya_auth.records import FakeSecret, VaultHome
+from maya_auth.records import FakeSecret, FakeSystem, VaultHome
 from maya_auth.sources.base import Source
 from maya_auth.sources.env_source import EnvSource
 from maya_auth.sources.fake_source import FakeSource
@@ -83,7 +83,11 @@ class CredentialStoreFactory:
         return _make(sources=[VaultSource(homes=found, recipient=recipient, access_log=access_log)])
 
     @staticmethod
-    def fake(secrets: Sequence[FakeSecret]) -> CredentialStore:
-        """Only the fake source: fixed values for tests."""
+    def fake(secrets: Sequence[FakeSecret], systems: Sequence[FakeSystem] = ()) -> CredentialStore:
+        """Only the fake source: fixed values for tests.
+
+        `systems` gives the url and the authority information of a system. A system without a
+        FakeSystem has the url None and no authority information.
+        """
         _use_up()
-        return _make(sources=[FakeSource(secrets=secrets)])
+        return _make(sources=[FakeSource(secrets=secrets, systems=systems)])

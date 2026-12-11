@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from types import MappingProxyType, TracebackType
 from typing import Final
 
 from maya_auth.errors import CredentialStoreError
 from maya_auth.names import check_credential_query, check_secret_query
+from maya_auth.records import Credential
 from maya_auth.sources.base import SecretQuery, Source
 from maya_auth.sources.chain import SourceChain
 from maya_auth.sources.env_source import EnvSource, remove_variable
@@ -114,18 +115,21 @@ class CredentialStore:
         finally:
             chain.close()
 
-    def get_credential(self, vault: str, system: str) -> Mapping[str, str]:
-        """Give each secret of the system `system` in the vault `vault`: secret key -> value.
+    def get_credential(self, vault: str, system: str) -> Credential:
+        """Give the system `system` in the vault `vault`: its url, its authority information and each secret.
 
+        Each call is a fresh read; the store does not keep the result, and the preload does not take part.
         The environment source does not take part. If no source gives the system, raise SecretNotFoundError.
-        The result is an immutable map.
+        `secrets` is an immutable map: secret key -> value.
         """
         query = check_credential_query(vault=vault, system=system)
         chain = SourceChain(sources=self._sources)
         try:
-            return MappingProxyType(dict(chain.find_credential(query=query)))
+            found = chain.find_credential(query=query)
         finally:
             chain.close()
+        return Credential(url=found.url, authority_info=tuple(found.authority_info),
+                          secrets=MappingProxyType(dict(found.secrets)))
 
     def entry_id(self, vault: str, system: str) -> str | None:
         """Give the entry ID of the system in the vault: the HMAC of the name, keyed from the master key.

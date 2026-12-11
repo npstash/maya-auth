@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 import socket
 from pathlib import Path
+from types import MappingProxyType
 from typing import BinaryIO
 
 from maya_auth.errors import CredentialStoreError
+from maya_auth.records import Credential
 
 TIMEOUT_S = 10.0                  # the time limit of each socket operation
 RESPONSE_MAX = 1024 * 1024        # the largest response line in bytes
@@ -46,8 +48,8 @@ class SecretsClient:
             self._conn, self._lines = conn, conn.makefile("rb")
         return self._conn, self._lines
 
-    def get(self, vault: str, entry: str) -> dict[str, str] | None:
-        """The secrets of the system `entry` in `vault`, or None if the daemon gives "not granted"."""
+    def get(self, vault: str, entry: str) -> Credential | None:
+        """The system `entry` in `vault`, or None if the daemon gives "not granted"."""
         request_id = self._next_id
         self._next_id += 1
         request = {"jsonrpc": "2.0", "id": request_id, "method": "secrets.get",
@@ -69,7 +71,7 @@ class SecretsClient:
     def _damaged(self, what: str) -> CredentialStoreError:
         return CredentialStoreError(f"the socket {self._path} gave a damaged response: {what}")
 
-    def _result(self, line: bytes, request_id: int) -> dict[str, str] | None:
+    def _result(self, line: bytes, request_id: int) -> Credential | None:
         if len(line) > self._response_max:
             raise self._damaged(f"the response is larger than {self._response_max} bytes")
         if not line.endswith(b"\n"):
@@ -88,13 +90,20 @@ class SecretsClient:
             self._raise_error(response["error"])
             return None
         result = response["result"]
-        if not isinstance(result, dict) or set(result) != {"secrets"}:
-            raise self._damaged("the result is not an object with only 'secrets'")
+        if not isinstance(result, dict) or set(result) != {"url", "authority_info", "secrets"}:
+            raise self._damaged("the result is not an object with only 'url', 'authority_info' and 'secrets'")
+        url = result["url"]
+        if url is not None and not isinstance(url, str):
+            raise self._damaged("'url' is not a string or null")
+        info = result["authority_info"]
+        if not isinstance(info, list) or not all(isinstance(i, str) for i in info):
+            raise self._damaged("'authority_info' is not an array of strings")
         secrets = result["secrets"]
         if not isinstance(secrets, dict) or not all(isinstance(k, str) and isinstance(v, str)
                                                     for k, v in secrets.items()):
             raise self._damaged("'secrets' is not an object of strings")
-        return {str(k): str(v) for k, v in secrets.items()}
+        return Credential(url=url or None, authority_info=tuple(str(i) for i in info),
+                          secrets=MappingProxyType({str(k): str(v) for k, v in secrets.items()}))
 
     def _raise_error(self, error: object) -> None:
         """Raise the error of the response. Return only for "not granted"."""

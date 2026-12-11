@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 
 from maya_auth.errors import MissKind
+from maya_auth.records import Credential
 from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 from maya_auth.sources.secrets_client import TIMEOUT_S, SecretsClient
 
@@ -17,25 +17,25 @@ class _SocketLookup(Lookup):
 
     def __init__(self, path: Path, timeout_s: float) -> None:
         self._client = SecretsClient(path=path, timeout_s=timeout_s)
-        self._systems: dict[CredentialQuery, dict[str, str] | None] = {}
+        self._systems: dict[CredentialQuery, Credential | None] = {}
 
-    def _secrets(self, query: CredentialQuery) -> dict[str, str] | Miss:
-        """The secrets of the system, asked one time in this read, or the Miss."""
+    def _credential(self, query: CredentialQuery) -> Credential | Miss:
+        """The system, asked one time in this read, or the Miss."""
         if query not in self._systems:
             self._systems[query] = self._client.get(vault=query.vault, entry=query.system)
-        secrets = self._systems[query]
-        if secrets is None:
+        credential = self._systems[query]
+        if credential is None:
             return Miss(kind=MissKind.NOT_GRANTED, reason="the daemon gave 'not granted' for the vault or the system")
-        return secrets
+        return credential
 
-    def find_credential(self, query: CredentialQuery) -> Mapping[str, str] | Miss:
-        return self._secrets(query=query)
+    def find_credential(self, query: CredentialQuery) -> Credential | Miss:
+        return self._credential(query=query)
 
     def find(self, query: SecretQuery) -> str | Miss:
-        secrets = self._secrets(query=CredentialQuery(vault=query.vault, system=query.system))
-        if isinstance(secrets, Miss):
-            return secrets
-        value = secrets.get(query.key)
+        credential = self._credential(query=CredentialQuery(vault=query.vault, system=query.system))
+        if isinstance(credential, Miss):
+            return credential
+        value = credential.secrets.get(query.key)
         if not value:
             return Miss(kind=MissKind.MISSING, reason=f"the daemon gave no value for the secret {query.key!r}")
         return value
