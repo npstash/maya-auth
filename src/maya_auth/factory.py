@@ -22,21 +22,25 @@ _store_lock = threading.Lock()
 _store_made = False
 
 
-def _make(sources: Sequence[Source]) -> CredentialStore:
-    """The one store of the process. A second store raises CredentialStoreError."""
+def _use_up() -> None:
+    """Use up the one store of the process. A second call raises CredentialStoreError."""
     global _store_made
     with _store_lock:
         if _store_made:
             raise CredentialStoreError("a process has only one credential store")
         _store_made = True
+
+
+def _make(sources: Sequence[Source]) -> CredentialStore:
+    """The store of the sources. Call it only after _use_up."""
     return CredentialStore(sources=sources, factory_key=_FACTORY_KEY)
 
 
 class CredentialStoreFactory:
     """Makes the credential store of the process. Each preset gives a finished store.
 
-    A process has one store of any preset. A second preset call raises CredentialStoreError.
-    A preset call that raises for its arguments makes no store.
+    A process has one store of any preset. Each preset call uses up this store first, also a call
+    that raises. A later preset call raises CredentialStoreError.
     """
 
     @staticmethod
@@ -47,6 +51,7 @@ class CredentialStoreFactory:
         AUTH_TRANSPORT_SOCKET. Without both, the store has no socket source. The vault source
         searches `vaults/<name>` from the working folder upwards and writes the access log.
         """
+        _use_up()
         path = socket if isinstance(socket, str) and socket else os.environ.get(SOCKET_VARIABLE, "")
         sources: list[Source] = [SocketSource(path=Path(path))] if path else []
         sources += [VaultSource(homes=None, recipient=None, access_log=True), EnvSource()]
@@ -62,6 +67,7 @@ class CredentialStoreFactory:
         `recipient` selects the one clone key that opens the vault. `access_log=False` writes no
         line into the access log, e.g. for a vault home that is read-only.
         """
+        _use_up()
         if recipient is not None:
             check_vault_name(vault=recipient, what="recipient name")
         found: dict[str, Path] | None = None
@@ -79,4 +85,5 @@ class CredentialStoreFactory:
     @staticmethod
     def fake(secrets: Sequence[FakeSecret]) -> CredentialStore:
         """Only the fake source: fixed values for tests."""
+        _use_up()
         return _make(sources=[FakeSource(secrets=secrets)])

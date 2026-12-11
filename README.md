@@ -116,7 +116,7 @@ with store.preload() as preload:
 ### Factory
 
 Each preset of `CredentialStoreFactory` gives a finished store. A process has one store of any preset:
-a second preset call raises `CredentialStoreError`. A preset call that raises for its arguments makes no store.
+each preset call uses up this store, also a call that raises. A later preset call raises `CredentialStoreError`.
 A direct call of `CredentialStore(...)` raises `CredentialStoreError`.
 
 ```python

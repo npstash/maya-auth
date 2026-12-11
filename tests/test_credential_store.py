@@ -553,10 +553,28 @@ def test_the_socket_path_is_the_argument_else_the_variable(workdir: Path, start_
     assert in_new_process(scenario=scenario_socket_from_the_argument, cwd=workdir, env=env) == ["from-b"]
 
 
-def scenario_vaults_store() -> None:
+def scenario_bad_vault_name() -> None:
     show(lambda: CredentialStoreFactory.vaults(homes=[VaultHome(name="../x", path=Path("other"))]))
+
+
+def scenario_vault_given_two_times() -> None:
     show(lambda: CredentialStoreFactory.vaults(homes=[VaultHome(name=VAULT, path=Path("other"))] * 2))
+
+
+def scenario_bad_recipient() -> None:
     show(lambda: CredentialStoreFactory.vaults(recipient="../x"))
+
+
+def test_the_vaults_preset_refuses_bad_arguments(workdir: Path) -> None:
+    assert in_new_process(scenario=scenario_bad_vault_name, cwd=workdir) == [
+        "CredentialStoreError: the vault name '../x' is not valid: use 1 to 64 letters, digits, '.', '_', '-'"]
+    assert in_new_process(scenario=scenario_vault_given_two_times, cwd=workdir) == [
+        "CredentialStoreError: the vault vault-example is given more than one time"]
+    assert in_new_process(scenario=scenario_bad_recipient, cwd=workdir) == [
+        "CredentialStoreError: the recipient name '../x' is not valid: use 1 to 64 letters, digits, '.', '_', '-'"]
+
+
+def scenario_vaults_store() -> None:
     store = CredentialStoreFactory.vaults(homes=[VaultHome(name=VAULT, path=Path("other"))], recipient="here",
                                           access_log=False)
     show(lambda: store.get_secret(vault=VAULT, system=SYSTEM, key="token"))
@@ -577,9 +595,6 @@ def test_the_vaults_store_has_only_the_vault_source(workdir: Path) -> None:
     lines = in_new_process(scenario=scenario_vaults_store, cwd=workdir,
                            env={"EXAMPLE_TOKEN": "from-env", "AUTH_TRANSPORT_SOCKET": "auth.sock"})
     assert lines == [
-        "CredentialStoreError: the vault name '../x' is not valid: use 1 to 64 letters, digits, '.', '_', '-'",
-        "CredentialStoreError: the vault vault-example is given more than one time",
-        "CredentialStoreError: the recipient name '../x' is not valid: use 1 to 64 letters, digits, '.', '_', '-'",
         "from-other", "SecretNotFoundError: vault absent", "{'token': 'from-other', 'user': 'u'}", "True", "None",
         "None", "from-other"]
     assert not (other / "access.log").exists()
@@ -614,6 +629,24 @@ def scenario_second_store() -> None:
 def test_a_process_has_one_store(workdir: Path) -> None:
     assert in_new_process(scenario=scenario_second_store, cwd=workdir) == [
         "CredentialStoreError: a process has only one credential store"] * 3
+
+
+def scenario_failed_vaults_call() -> None:
+    show(lambda: CredentialStoreFactory.vaults(recipient="../x"))
+    show(lambda: CredentialStoreFactory.vaults())
+
+
+def scenario_failed_fake_call() -> None:
+    show(lambda: CredentialStoreFactory.fake(secrets=[FakeSecret(vault=VAULT, system=SYSTEM, key="token", value="a")] * 2))
+    show(lambda: CredentialStoreFactory.default())
+
+
+def test_a_preset_call_that_raises_uses_up_the_store(workdir: Path) -> None:
+    second = "CredentialStoreError: a process has only one credential store"
+    [vaults_error, vaults_second] = in_new_process(scenario=scenario_failed_vaults_call, cwd=workdir)
+    assert vaults_error.startswith("CredentialStoreError: the recipient name") and vaults_second == second
+    [fake_error, fake_second] = in_new_process(scenario=scenario_failed_fake_call, cwd=workdir)
+    assert fake_error.startswith("CredentialStoreError: the fake secret") and fake_second == second
 
 
 def scenario_preload_after_a_failed_preload() -> None:

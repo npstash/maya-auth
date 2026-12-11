@@ -225,3 +225,4 @@
 - 20261211-05 Nestor b068619dee19 get_secret takes vault, system and key; it gives the kept value, else a fresh read from the socket and the vault that the store does not keep; only preload.read reads the environment
 - 20261211-06 Opus-5.5 b068619dee19 A preset call that raises for its arguments makes no store
 - 20261211-07 Opus-5.5 b068619dee19 The preload block removes the variables of each read, also of a failed read and in a store without an environment source
+- 20261211-08 Nestor a8d90168d70b Each preset call uses up the one store of the process, also a call that raises for any reason; a later preset call raises

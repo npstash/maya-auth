@@ -14,4 +14,4 @@ from maya_auth.store import CredentialStore, Preload
 
 __all__ = ["CredentialStore", "CredentialStoreError", "CredentialStoreFactory", "FakeSecret", "MissKind", "Preload",
            "SecretNotFoundError", "SourceMiss", "VaultHome"]
-__version__ = "0.0.3"
+__version__ = "0.0.4"
