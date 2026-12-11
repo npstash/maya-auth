@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -14,11 +15,29 @@ from maya_auth.sources.env_source import EnvSource
 from maya_auth.sources.fake_source import FakeSource
 from maya_auth.sources.socket_source import SOCKET_VARIABLE, SocketSource
 from maya_auth.sources.vault_source import VaultSource
-from maya_auth.store import CredentialStore
+from maya_auth.store import _FACTORY_KEY, CredentialStore
+
+# A process has one store. The flag never goes back to False.
+_store_lock = threading.Lock()
+_store_made = False
+
+
+def _make(sources: Sequence[Source]) -> CredentialStore:
+    """The one store of the process. A second store raises CredentialStoreError."""
+    global _store_made
+    with _store_lock:
+        if _store_made:
+            raise CredentialStoreError("a process has only one credential store")
+        _store_made = True
+    return CredentialStore(sources=sources, factory_key=_FACTORY_KEY)
 
 
 class CredentialStoreFactory:
-    """Makes a credential store. Each preset gives a finished store."""
+    """Makes the credential store of the process. Each preset gives a finished store.
+
+    A process has one store of any preset. A second preset call raises CredentialStoreError.
+    A preset call that raises for its arguments makes no store.
+    """
 
     @staticmethod
     def default(socket: str | None = None) -> CredentialStore:
@@ -31,7 +50,7 @@ class CredentialStoreFactory:
         path = socket if isinstance(socket, str) and socket else os.environ.get(SOCKET_VARIABLE, "")
         sources: list[Source] = [SocketSource(path=Path(path))] if path else []
         sources += [VaultSource(homes=None, recipient=None, access_log=True), EnvSource()]
-        return CredentialStore(sources=sources)
+        return _make(sources=sources)
 
     @staticmethod
     def vaults(homes: Sequence[VaultHome] | None = None, recipient: str | None = None,
@@ -55,9 +74,9 @@ class CredentialStoreFactory:
                 if name in found:
                     raise CredentialStoreError(f"the vault {name} is given more than one time")
                 found[name] = Path(home.path)
-        return CredentialStore(sources=[VaultSource(homes=found, recipient=recipient, access_log=access_log)])
+        return _make(sources=[VaultSource(homes=found, recipient=recipient, access_log=access_log)])
 
     @staticmethod
     def fake(secrets: Sequence[FakeSecret]) -> CredentialStore:
         """Only the fake source: fixed values for tests."""
-        return CredentialStore(sources=[FakeSource(secrets=secrets)])
+        return _make(sources=[FakeSource(secrets=secrets)])

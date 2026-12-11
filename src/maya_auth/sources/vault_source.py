@@ -116,3 +116,6 @@ class _VaultLookup(Lookup):
             return MappingProxyType(dict(store.get_credential(system=query.system).secrets()))
         except CredentialError as exc:
             return Miss(kind=MissKind.MISSING, reason=str(exc))
+
+    def close(self) -> None:
+        self._stores.clear()

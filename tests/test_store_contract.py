@@ -1,52 +1,63 @@
-"""Contract of the credential store: each case runs against the fake preset and against a temporary vault.
+"""Contract of the credential store: the same cases run against the fake preset and against a temporary vault.
 
-A change of the behaviour of the vault store fails here until the fake preset has the same change.
+A process has one store: each preset runs the cases in a new process. A change of the behaviour of
+the vault store fails here until the fake preset has the same change.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
-from helpers import isolate  # noqa: F401 - fixture
+from helpers import in_new_process, isolate, show  # noqa: F401 - fixture
 from maya_auth import CredentialStore, CredentialStoreFactory, FakeSecret, SecretNotFoundError, VaultHome
 from maya_auth.testing import make_vault
 
 VAULT = "vault-example"
 SYSTEMS = {"Example API 01": {"token": "t1", "user": "u1"}, "Example DB 01": {"password": "p1"}}
+EXPECTED = [
+    "t1", "p1",
+    "not found: 1 reason", "not found: 1 reason", "not found: 1 reason",
+    "{'token': 't1', 'user': 'u1'}", "SecretNotFoundError",
+    "t1", "u1",
+]
 
 
-@pytest.fixture(params=["fake", "vault"])
-def store(request: pytest.FixtureRequest, tmp_path: Path) -> CredentialStore:
-    if request.param == "fake":
-        return CredentialStoreFactory.fake(secrets=[
-            FakeSecret(vault=VAULT, system=system, key=key, value=value)
-            for system, secrets in SYSTEMS.items() for key, value in secrets.items()])
-    home = make_vault(home=tmp_path / "vaults" / VAULT, systems=SYSTEMS)
-    return CredentialStoreFactory.vaults(homes=[VaultHome(name=VAULT, path=home)])
-
-
-def test_a_secret_gives_its_value(store: CredentialStore) -> None:
-    assert store.get_secret(vault=VAULT, system="Example API 01", key="token") == "t1"
-    assert store.get_secret(vault=VAULT, system="Example DB 01", key="password") == "p1"
-
-
-def test_an_unknown_vault_system_or_key_is_not_found(store: CredentialStore) -> None:
+def contract_cases(store: CredentialStore) -> None:
+    """Print the result of each case of the contract."""
+    show(lambda: store.get_secret(vault=VAULT, system="Example API 01", key="token"))
+    show(lambda: store.get_secret(vault=VAULT, system="Example DB 01", key="password"))
     for vault, system, key in ((VAULT, "Example Other 01", "token"), (VAULT, "Example API 01", "password"),
                                ("vault-other", "Example API 01", "token")):
-        with pytest.raises(SecretNotFoundError) as error:
+        try:
             store.get_secret(vault=vault, system=system, key=key)
-        assert len(error.value.reasons) == 1 and "t1" not in str(error.value) and "u1" not in str(error.value)
-
-
-def test_get_credential_gives_each_secret_of_the_system(store: CredentialStore) -> None:
-    assert store.get_credential(vault=VAULT, system="Example API 01") == SYSTEMS["Example API 01"]
-    with pytest.raises(SecretNotFoundError):
+        except SecretNotFoundError as error:
+            clean = "t1" not in str(error) and "u1" not in str(error)
+            print(f"not found: {len(error.reasons)} reason" if clean else "a secret is in the error")
+    show(lambda: dict(store.get_credential(vault=VAULT, system="Example API 01")))
+    try:
         store.get_credential(vault=VAULT, system="Example Other 01")
+    except SecretNotFoundError:
+        print("SecretNotFoundError")
+    with store.preload() as preload:
+        preload.read(vault=VAULT, system="Example API 01", key="token")
+        preload.read(vault=VAULT, system="Example API 01", key="user", env="EXAMPLE_USER")
+    show(lambda: store.get_secret(vault=VAULT, system="Example API 01", key="token"))
+    show(lambda: store.get_secret(vault=VAULT, system="Example API 01", key="user"))
 
 
-def test_preload_keeps_each_secret(store: CredentialStore) -> None:
-    store.preload(vault=VAULT, system="Example API 01", key="token")
-    store.preload(vault=VAULT, system="Example API 01", key="user", env="EXAMPLE_USER")
-    assert store.get_secret(vault=VAULT, system="Example API 01", key="token") == "t1"
-    assert store.get_secret(vault=VAULT, system="Example API 01", key="user") == "u1"
+def scenario_fake() -> None:
+    contract_cases(store=CredentialStoreFactory.fake(secrets=[
+        FakeSecret(vault=VAULT, system=system, key=key, value=value)
+        for system, secrets in SYSTEMS.items() for key, value in secrets.items()]))
+
+
+def scenario_vault() -> None:
+    contract_cases(store=CredentialStoreFactory.vaults(homes=[VaultHome(name=VAULT, path=Path("vaults") / VAULT)]))
+
+
+def test_the_fake_preset_keeps_the_contract(tmp_path: Path) -> None:
+    assert in_new_process(scenario=scenario_fake, cwd=tmp_path) == EXPECTED
+
+
+def test_a_temporary_vault_keeps_the_contract(tmp_path: Path) -> None:
+    make_vault(home=tmp_path / "vaults" / VAULT, systems=SYSTEMS)
+    assert in_new_process(scenario=scenario_vault, cwd=tmp_path) == EXPECTED

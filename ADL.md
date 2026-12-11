@@ -218,3 +218,10 @@
 - 20261210-07 Nestor a0151adf6f7b auth set-system takes --secret-file KEY=PATH and stores the content of the UTF-8 file unchanged; a key given two times is an error
 - 20261210-08 Opus-5.5 a0151adf6f7b A request with only env to a store without an environment source is a miss of the kind absent
 - 20261210-09 Opus-5.5 a0151adf6f7b The fake preset refuses two secrets with the same vault, system and key
+- 20261211-01 Nestor b068619dee19 A process has one credential store of any preset; a second preset call raises; CredentialStore refuses a construction without the factory
+- 20261211-02 Nestor b068619dee19 store.preload() gives the one preload block of the process as a context manager; a second preload raises, also after a failed one
+- 20261211-03 Nestor b068619dee19 The preload block keeps one read open: one socket connection, and each vault opens one time when a read first needs it
+- 20261211-04 Nestor b068619dee19 preload.read asks socket, vault and environment and keeps the first value; at the end of the block the store removes env and <env>_FILE of each read and closes the read; an exception in the block discards each kept value
+- 20261211-05 Nestor b068619dee19 get_secret takes vault, system and key; it gives the kept value, else a fresh read from the socket and the vault that the store does not keep; only preload.read reads the environment
+- 20261211-06 Opus-5.5 b068619dee19 A preset call that raises for its arguments makes no store
+- 20261211-07 Opus-5.5 b068619dee19 The preload block removes the variables of each read, also of a failed read and in a store without an environment source

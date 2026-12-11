@@ -23,15 +23,16 @@ arguments or from its configuration.
 ```python
 from maya_auth import CredentialStoreFactory
 
-store = CredentialStoreFactory.default()
-token = store.get_secret(vault="vault-example", system="Example API 01", key="token", env="EXAMPLE_API_TOKEN")
+store = CredentialStoreFactory.default(socket=socket_path)
+with store.preload() as preload:
+    preload.read(vault="vault-example", system="Example API 01", key="token", env="EXAMPLE_API_TOKEN")
+token = store.get_secret(vault="vault-example", system="Example API 01", key="token")   # the kept value
 ```
 
-`env` is optional. It gives an environment variable for the environment source.
-
-- Give `vault`, `system` and `key` together. Or give only `env`: then only the environment source
-  is asked, e.g. `store.get_secret(env="EXAMPLE_API_TOKEN")`.
-- Each other combination of the arguments raises `CredentialStoreError`.
+- A process has one store and one preload block. See "Factory" and "Preload".
+- `get_secret(vault, system, key)` gives the value that the preload keeps, without a new read. Else it reads
+  the secret from the socket source and the vault source, and does not keep the value.
+- `get_secret` never asks the environment source. Only `preload.read` reads secrets from the environment.
 
 `get_credential` gives each secret of one system as an immutable map, e.g. for a credential daemon:
 
@@ -52,7 +53,7 @@ The preset `CredentialStoreFactory.default(socket=None)` asks these sources in t
 2. **Vault:** the vault home of the vault name, opened with a clone key of this clone. See "Finding the vault".
 3. **Environment:** the variable `env`, else the file that the variable `<env>_FILE` gives.
 
-`get_secret`, `preload` and `get_credential` use the same order and the same rules. The store asks the next source in these cases. It stops in the other cases:
+`preload.read`, `get_secret` and `get_credential` use the same order and the same rules. The store asks the next source in these cases. It stops in the other cases:
 
 | Case | Result |
 | --- | --- |
@@ -93,23 +94,30 @@ show the name and does not tell if the system exists. An admin finds the system 
 
 ### Preload
 
-`preload` reads a secret at once and keeps its value in the store. It takes the same arguments as `get_secret`:
+`store.preload()` gives the preload block of the process, a context manager of the type `Preload`.
+In the block, `preload.read(vault, system, key, env=None)` reads a secret at once and keeps its value in the store.
 
 ```python
-store = CredentialStoreFactory.default()
-store.preload(vault="vault-example", system="Example API 01", key="token", env="EXAMPLE_API_TOKEN")
-store.preload(env="EXAMPLE_DB_PASSWORD")
-token = store.get_secret(vault="vault-example", system="Example API 01", key="token")   # the kept value
+with store.preload() as preload:
+    for system, key, env in needed:
+        preload.read(vault="vault-example", system=system, key=key, env=env)
 ```
 
-- After the read, `preload` removes the variable `env` and `<env>_FILE` from the process environment.
-  Thus the child processes do not get the secret. Only the environment source removes them.
-- If no source gives the secret, `preload` raises `SecretNotFoundError` at once. Then the variables stay.
-- `get_secret` gives the kept value of a preloaded secret without a new read.
+- A process has one preload. A second `preload()` raises `CredentialStoreError`, also after a failed block.
+- The block keeps one read open: the socket connection stays open. Each vault opens one time, at the first
+  read that needs it.
+- `read` asks the sources in their order. The environment source reads `env`, else the file of `<env>_FILE`.
+- If no source gives the secret, `read` raises `SecretNotFoundError` at once with the reasons.
+- At the end of the block, the store removes `env` and `<env>_FILE` of each `read` from the process
+  environment. Thus the child processes do not get the secrets. Then the read closes.
+- If the block ends with an exception, the store also discards each value that it keeps. The exception continues.
+- A `read` outside the block raises `CredentialStoreError`.
 
 ### Factory
 
-Each preset of `CredentialStoreFactory` gives a finished store:
+Each preset of `CredentialStoreFactory` gives a finished store. A process has one store of any preset:
+a second preset call raises `CredentialStoreError`. A preset call that raises for its arguments makes no store.
+A direct call of `CredentialStore(...)` raises `CredentialStoreError`.
 
 ```python
 CredentialStoreFactory.default(socket=None)                      # socket, vault, environment
@@ -123,8 +131,9 @@ CredentialStoreFactory.fake(secrets=[FakeSecret(vault="vault-example", system="E
 - `vaults(recipient=NAME)`: only the clone key `clone.NAME.key` opens the vault. The other key files are ignored.
 - `vaults(access_log=False)`: the store writes no line into `access.log`, e.g. for a vault home that is read-only.
 - `default` uses the defaults: the search, each clone key, and the access log.
-- Use `fake` in the unit tests of a service. [tests/test_store_contract.py](tests/test_store_contract.py)
-  runs the same cases against the fake preset and against a temporary vault.
+- Use `fake` in the unit tests of a service. A test that makes a store runs in its own process.
+  [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake preset
+  and against a temporary vault.
 
 ### Test vaults
 
@@ -152,7 +161,8 @@ The package exports only these names:
 
 | Name | Kind |
 | --- | --- |
-| `CredentialStore` | The store: `get_secret(vault=None, system=None, key=None, env=None)`, `preload(...)` with the same arguments, `get_credential(vault, system)`, `entry_id(vault, system)` |
+| `CredentialStore` | The store: `preload()`, `get_secret(vault, system, key)`, `get_credential(vault, system)`, `entry_id(vault, system)`. Only the factory makes it |
+| `Preload` | The preload block: `read(vault, system, key, env=None)` |
 | `CredentialStoreFactory` | The presets `default(socket=None)`, `vaults(homes=None, recipient=None, access_log=True)`, `fake(secrets)` |
 | `VaultHome` | A frozen record: `name`, `path`. The vault home of one vault name for `vaults(homes=...)` |
 | `FakeSecret` | A frozen record: `vault`, `system`, `key`, `value`. One secret for `fake(secrets)` |

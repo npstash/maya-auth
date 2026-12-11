@@ -20,13 +20,6 @@ class SecretQuery:
 
 
 @dataclass(frozen=True)
-class EnvQuery:
-    """One secret that only the environment source gives: the environment variable."""
-
-    env: str
-
-
-@dataclass(frozen=True)
 class CredentialQuery:
     """All secrets of one system: the vault and the system in the vault."""
 
@@ -47,7 +40,7 @@ class Miss:
 
 
 class Lookup(ABC):
-    """The search of one source in one read. A read is one get_secret or one preload.
+    """The search of one source in one read. A read is one get_secret, one get_credential or one preload block.
 
     A lookup can keep a connection or an open vault between the queries of one read.
     """
@@ -78,6 +71,3 @@ class Source(ABC):
 
         None: the source has no vault entries, or the vault is not found or does not open."""
         return None
-
-    def release(self, env: str) -> None:
-        """Remove the secret of the variable `env` that the source keeps outside the store, after a preload."""

@@ -1,16 +1,78 @@
-"""The credential store: it asks its sources in their order."""
+"""The credential store and its preload block."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from types import MappingProxyType
+from types import MappingProxyType, TracebackType
+from typing import Final
 
-from maya_auth.errors import CredentialStoreError, MissKind
-from maya_auth.names import check_credential_query, check_request
-from maya_auth.sources.base import EnvQuery, Miss, SecretQuery, Source
-from maya_auth.sources.chain import SourceChain, not_found
-from maya_auth.sources.env_source import EnvSource
+from maya_auth.errors import CredentialStoreError
+from maya_auth.names import check_credential_query, check_secret_query
+from maya_auth.sources.base import SecretQuery, Source
+from maya_auth.sources.chain import SourceChain
+from maya_auth.sources.env_source import EnvSource, remove_variable
+
+# Only the factory gives this object to the constructor of CredentialStore.
+_FACTORY_KEY: Final[object] = object()
+
+# A process has one preload. The flag never goes back to False.
+_preload_lock = threading.Lock()
+_preload_used = False
+
+
+class Preload:
+    """The block of a preload: one read over the sources that stays open for the whole block.
+
+    The socket connection stays open, and each vault opens one time, when a read first needs it.
+    """
+
+    def __init__(self, sources: Sequence[Source], cache: dict[SecretQuery, str]) -> None:
+        self._sources = tuple(sources)
+        self._cache = cache
+        self._chain: SourceChain | None = None
+        self._entered = False
+        self._variables: list[str] = []
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> Preload:
+        with self._lock:
+            if self._entered:
+                raise CredentialStoreError("a preload block opens only one time")
+            self._entered = True
+            self._chain = SourceChain(sources=self._sources)
+        return self
+
+    def read(self, vault: str, system: str, key: str, env: str | None = None) -> None:
+        """Read the secret `key` of the system `system` in the vault `vault` and keep its value in the store.
+
+        The sources are asked in their order. The environment source reads the variable `env`, or the
+        file that `<env>_FILE` gives. If no source gives the secret, raise SecretNotFoundError at once.
+        Outside the block, raise CredentialStoreError.
+        """
+        query = check_secret_query(vault=vault, system=system, key=key, env=env)
+        with self._lock:
+            chain = self._chain
+            if chain is None:
+                raise CredentialStoreError("read is possible only inside the preload block")
+            if query.env is not None:
+                self._variables.append(query.env)
+            self._cache[replace(query, env=None)] = chain.find(query=query)
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 traceback: TracebackType | None) -> None:
+        """Remove the variables of each read, close the read, and on an exception discard each kept value."""
+        with self._lock:
+            chain, self._chain = self._chain, None
+            try:
+                for variable in self._variables:
+                    remove_variable(variable=variable)
+            finally:
+                if exc_type is not None:
+                    self._cache.clear()
+                if chain is not None:
+                    chain.close()
 
 
 class CredentialStore:
@@ -20,37 +82,37 @@ class CredentialStore:
     search. Make a store with a preset of CredentialStoreFactory.
     """
 
-    def __init__(self, sources: Sequence[Source]) -> None:
+    def __init__(self, sources: Sequence[Source], factory_key: object) -> None:
+        if factory_key is not _FACTORY_KEY:
+            raise CredentialStoreError("make a credential store with a preset of CredentialStoreFactory")
         self._sources = tuple(sources)
-        self._kept: dict[SecretQuery | EnvQuery, str] = {}
+        self._cache: dict[SecretQuery, str] = {}
 
-    def get_secret(self, vault: str | None = None, system: str | None = None, key: str | None = None,
-                   env: str | None = None) -> str:
+    def preload(self) -> Preload:
+        """Give the preload block of the process. A second call raises CredentialStoreError."""
+        global _preload_used
+        with _preload_lock:
+            if _preload_used:
+                raise CredentialStoreError("a process has only one preload")
+            _preload_used = True
+        return Preload(sources=self._sources, cache=self._cache)
+
+    def get_secret(self, vault: str, system: str, key: str) -> str:
         """Give the secret `key` of the system `system` in the vault `vault`.
 
-        `env` is the name of an environment variable. The environment source reads it, or the
-        file that `<env>_FILE` gives. Give only `env` to ask only the environment source. Give
-        vault, system and key together, or none of them; else raise CredentialStoreError.
-        Give the kept value of a preloaded secret without a new read. If no source gives the
-        secret, raise SecretNotFoundError.
+        Give the value that the preload keeps, without a new read. Else read the secret from the
+        socket source and the vault source; the store does not keep this value. If no source gives
+        the secret, raise SecretNotFoundError.
         """
-        query = check_request(vault=vault, system=system, key=key, env=env)
-        kept = self._kept.get(self._kept_key(query=query))
-        return kept if kept is not None else self._read(query=query)
-
-    def preload(self, vault: str | None = None, system: str | None = None, key: str | None = None,
-                env: str | None = None) -> None:
-        """Read a secret now and keep its value in the store. The arguments are as for get_secret.
-
-        After the read, remove the variable `env` and `<env>_FILE` from the environment source.
-        Thus the child processes do not get the secret. If no source gives the secret, raise
-        SecretNotFoundError at once and remove no variable.
-        """
-        query = check_request(vault=vault, system=system, key=key, env=env)
-        self._kept[self._kept_key(query=query)] = self._read(query=query)
-        if query.env is not None:
-            for source in self._sources:
-                source.release(env=query.env)
+        query = check_secret_query(vault=vault, system=system, key=key)
+        kept = self._cache.get(query)
+        if kept is not None:
+            return kept
+        chain = SourceChain(sources=[source for source in self._sources if not isinstance(source, EnvSource)])
+        try:
+            return chain.find(query=query)
+        finally:
+            chain.close()
 
     def get_credential(self, vault: str, system: str) -> Mapping[str, str]:
         """Give each secret of the system `system` in the vault `vault`: secret key -> value.
@@ -81,30 +143,3 @@ class CredentialStore:
             if found is not None:
                 return found
         return None
-
-    @staticmethod
-    def _kept_key(query: SecretQuery | EnvQuery) -> SecretQuery | EnvQuery:
-        """The key of a kept value: a secret without its variable, or the variable alone."""
-        return replace(query, env=None) if isinstance(query, SecretQuery) else query
-
-    def _read(self, query: SecretQuery | EnvQuery) -> str:
-        if isinstance(query, EnvQuery):
-            return self._read_env(query=query)
-        chain = SourceChain(sources=self._sources)
-        try:
-            return chain.find(query=query)
-        finally:
-            chain.close()
-
-    def _read_env(self, query: EnvQuery) -> str:
-        """Ask only the environment source."""
-        misses: list[tuple[str, Miss]] = []
-        for source in self._sources:
-            if isinstance(source, EnvSource):
-                found = source.read(env=query.env)
-                if not isinstance(found, Miss):
-                    return found
-                misses.append((EnvSource.name, found))
-        if not misses:
-            misses.append((EnvSource.name, Miss(kind=MissKind.ABSENT, reason="the store has no environment source")))
-        raise not_found(what=f"the variable {query.env!r}", misses=misses)

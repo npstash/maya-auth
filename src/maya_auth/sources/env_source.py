@@ -49,10 +49,8 @@ class EnvSource(Source):
     def lookup(self) -> Lookup:
         return _EnvLookup()
 
-    def read(self, env: str) -> str | Miss:
-        """The value of the variable `env`, or a Miss."""
-        return read_variable(variable=env)
 
-    def release(self, env: str) -> None:
-        os.environ.pop(env, None)
-        os.environ.pop(env + FILE_SUFFIX, None)
+def remove_variable(variable: str) -> None:
+    """Remove `variable` and `<variable>_FILE` from the process environment."""
+    os.environ.pop(variable, None)
+    os.environ.pop(variable + FILE_SUFFIX, None)
