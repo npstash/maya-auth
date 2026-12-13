@@ -11,3 +11,7 @@ dist/
 
 # Atomic-write leftovers
 *.tmp
+
+# Python bytecode
+__pycache__/
+*.pyc
