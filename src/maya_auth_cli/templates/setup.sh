@@ -3,36 +3,55 @@
 # Give verbs to select the steps. Without a verb, all steps run. "setup.sh help" shows the verbs.
 # 1. submodules: check out the submodules that have no checkout. Others stay as they are.
 # 2. hooks: use .githooks/ as the hooks folder, if the repository has one.
-# 3. links: link each skills/[claude/]<name>/ and <folder>/skills/[claude/]<name>/ into .claude/skills/. A parent
-#    setup gives --nested to a submodule: then only the parent's .claude/skills/ gets links.
+# 3. skills: copy each <folder>/.claude/skills/<name>/SKILL.md into .claude/skills/<name>/. These small files
+#    tell an agent to read the skill of the folder. A parent setup gives --nested to a submodule: then only
+#    the parent's .claude/skills/ gets the files.
+#    "skills --workspace DIR": copy only the small files of this repository into DIR/.claude/skills/, and do
+#    nothing else. An agent runs it in a workspace that holds this repository as a clone, not as a submodule.
 # The same verbs then run in each submodule.
 # Keep the same as the copies in the other repositories.
 set -eu
-cd "$(dirname "$0")"
+here="$(cd "$(dirname "$0")" && pwd)"
 
 usage() {
     cat <<'EOF'
 Usage: setup.sh [verb...]
+       setup.sh skills --workspace DIR
 Verbs. They run in this order, whatever the order that you give:
   submodules  Check out the submodules that have no checkout.
   hooks       Use .githooks/ as the hooks folder, if the repository has one.
-  links       Link each skills/[claude/]<name>/ and <folder>/skills/[claude/]<name>/ into .claude/skills/.
+  skills      Copy each <folder>/.claude/skills/<name>/SKILL.md into .claude/skills/<name>/.
   all         Do all the steps above. This is the default.
   help        Show this text.
-The same verbs then run in each submodule. "links" runs only in the top repository.
+The same verbs then run in each submodule. "skills" runs only in the top repository.
+"skills --workspace DIR" copies only the small skill files of this repository into DIR/.claude/skills/.
 EOF
 }
+
+if [ "${1:-}" = skills ] && [ "${2:-}" = --workspace ]; then
+    [ $# -eq 3 ] || { usage >&2; exit 2; }
+    [ -d "$3" ] || { echo "error: no folder '$3'" >&2; exit 2; }
+    workspace="$(cd "$3" && pwd)"
+    for skill in "$here"/.claude/skills/*/; do
+        [ -f "${skill}SKILL.md" ] || continue
+        target="$workspace/.claude/skills/$(basename "$skill")"
+        mkdir -p "$target"
+        cmp -s "${skill}SKILL.md" "$target/SKILL.md" || cp "${skill}SKILL.md" "$target/SKILL.md"
+    done
+    exit 0
+fi
+cd "$here"
 
 nested=false
 if [ "${1:-}" = --nested ]; then nested=true; shift; fi
 [ $# -gt 0 ] || set -- all
-do_submodules=false; do_hooks=false; do_links=false
+do_submodules=false; do_hooks=false; do_skills=false
 for verb in "$@"; do
     case $verb in
         submodules) do_submodules=true ;;
         hooks) do_hooks=true ;;
-        links) do_links=true ;;
-        all) do_submodules=true; do_hooks=true; do_links=true ;;
+        skills) do_skills=true ;;
+        all) do_submodules=true; do_hooks=true; do_skills=true ;;
         help|-h|--help) usage; exit 0 ;;
         *) echo "error: unknown verb '$verb'" >&2; usage >&2; exit 2 ;;
     esac
@@ -57,20 +76,15 @@ if [ "$do_hooks" = true ]; then
     fi
 fi
 
-if [ "$do_links" = true ] && [ "$nested" = false ]; then
-    for skill in skills/*/ skills/claude/*/ */skills/*/ */skills/claude/*/; do
-        [ -f "${skill}SKILL.md" ] || continue
-        link=".claude/skills/$(basename "$skill")"
-        mkdir -p .claude/skills
-        if [ -L "$link" ] || [ ! -e "$link" ]; then
-            rm -f "$link"
-            ln -s "../../${skill%/}" "$link"
-        else
-            echo "warning: $link is not a link, it stays as it is" >&2
-        fi
+if [ "$do_skills" = true ] && [ "$nested" = false ]; then
+    for link in .claude/skills/*; do   # remove the links that an earlier version of this script made
+        if [ -L "$link" ]; then rm -f "$link"; fi
     done
-    for link in .claude/skills/*; do   # remove the links to skills that do not exist now
-        if [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
+    for skill in */.claude/skills/*/; do
+        [ -f "${skill}SKILL.md" ] || continue
+        target=".claude/skills/$(basename "$skill")"
+        mkdir -p "$target"
+        cmp -s "${skill}SKILL.md" "$target/SKILL.md" || cp "${skill}SKILL.md" "$target/SKILL.md"
     done
 fi
 
