@@ -64,7 +64,7 @@ the vault", although the credential daemon of the host was available through a m
 - Each protocol has an OpenRPC document. Each side implements its side from the document only.
   - `secrets.openrpc.json` in `maya-auth`: the method `secrets.get` with the parameters `vault` and `entry`, and
     the result `secrets`.
-  - `hostops.openrpc.json` in `gustaw_hostops`: one method for each host operation. A stream operation sends the
+  - `hostops.openrpc.json` in `gustav_hostops`: one method for each host operation. A stream operation sends the
     notification `stream.data` with `stream` and `data`, then the response. `containers.watch` ends when the
     client closes the connection.
 - The error codes are `-32001` (not granted), `-32002` (failed) and `-32602` (invalid parameters).
@@ -78,8 +78,8 @@ the vault", although the credential daemon of the host was available through a m
 | --- | --- | --- |
 | `maya-auth` | `projects/maya-auth` | The credential store, the vault CLI, `secrets.openrpc.json` |
 | `peercred-rpc` | `projects/peercred-rpc` | The common server part of both daemons: socket server, peer identification, grants loader, JSON-RPC server, audit log, process protection |
-| `vaultkeeper_daemon` | `projects/vaultkeeper_daemon` | The credential daemon. The repository `gustaw_vaultkeeper` gets this name |
-| `gustaw_hostops` | `projects/gustaw/gustaw_hostops` | The host operation daemon and its client. `git filter-repo` makes it from the hostops paths with their history |
+| `vaultkeeper_daemon` | `projects/vaultkeeper_daemon` | The credential daemon. The repository `gustav_vaultkeeper` gets this name |
+| `gustav_hostops` | `projects/gustav/gustav_hostops` | The host operation daemon and its client. `git filter-repo` makes it from the hostops paths with their history |
 | `apt` | not in the workspace | The apt repository of all packages |
 
 - The credential daemon reads its socket folder, its group and the place of the grants from its configuration.
@@ -93,9 +93,9 @@ Wheels (pip):
 | Package | Repository | Content | Users |
 | --- | --- | --- | --- |
 | `maya-auth` | `maya-auth` | Only the library `maya_auth`: the credential store, its builder and sources, the vault store, the client of `secrets.openrpc.json`. No command and no templates | Each service and tool that reads a secret; the apt packages `maya-auth` and `maya-auth-vaultkeeper-daemon` |
-| `peercred-rpc` | `peercred-rpc` | The library `peercred_rpc`: socket server, peer identification, grants loader, JSON-RPC server, audit log, process protection | The apt packages `maya-auth-vaultkeeper-daemon` and `gustaw-hostops` |
-| `gustaw-hostops-client` | `gustaw_hostops` | The client of `hostops.openrpc.json` | `gustaw_agent_broker`, `gustaw_security_scanner` |
-| `gustaw-agent-broker-client` | `gustaw_agent_broker` | The client of the Agent Broker, its message schema and its certificate tool | `gustaw_voice_code`, `gustaw_security_scanner`, `gustaw_claude_server` |
+| `peercred-rpc` | `peercred-rpc` | The library `peercred_rpc`: socket server, peer identification, grants loader, JSON-RPC server, audit log, process protection | The apt packages `maya-auth-vaultkeeper-daemon` and `gustav-hostops` |
+| `gustav-hostops-client` | `gustav_hostops` | The client of `hostops.openrpc.json` | `gustav_agent_broker`, `gustav_security_scanner` |
+| `gustav-agent-broker-client` | `gustav_agent_broker` | The client of the Agent Broker, its message schema and its certificate tool | `gustav_voice_code`, `gustav_security_scanner`, `gustav_claude_server` |
 
 - A GitHub Actions workflow builds each wheel for a tag `<package>-vX.Y.Z` and attaches it to a GitHub release.
   The version is in `pyproject.toml`. The workflow stops if the tag and the version are different.
@@ -108,7 +108,7 @@ apt packages:
 | --- | --- | --- | --- |
 | `maya-auth` | `maya-auth` | The command `auth` (the vault CLI, the package `maya_auth_cli` with the templates of `create-vault`) and its bash completion, in the virtual environment `/opt/maya-auth` with the wheel `maya-auth`. The wheel does not contain the CLI | Each host and workstation where a person or an agent uses a vault |
 | `maya-auth-vaultkeeper-daemon` | `vaultkeeper_daemon` | The credential daemon, its systemd units, its configuration example, in `/opt/maya-auth-vaultkeeper-daemon` with the wheels `maya-auth` and `peercred-rpc` | A host with service containers |
-| `gustaw-hostops` | `gustaw_hostops` | The host operation daemon, its systemd units, its configuration example, in `/opt/gustaw-hostops` with the wheel `peercred-rpc` | A host with gustaw service containers |
+| `gustav-hostops` | `gustav_hostops` | The host operation daemon, its systemd units, its configuration example, in `/opt/gustav-hostops` with the wheel `peercred-rpc` | A host with gustav service containers |
 
 - A GitHub Actions workflow builds each apt package for a tag `<package>-vX.Y.Z`. It installs the pinned wheels into
   the virtual environment of the package. It adds the package to the apt repository. In the repository `maya-auth`,
@@ -147,5 +147,5 @@ apt packages:
 - A wheel without an attestation is checked only by its SHA-256 pin.
 - These decisions replace earlier decisions:
   - ADL `20261126-03` of the auth tool: the provider of the daemon in the reference code.
-  - ADL `20261126-03` of `gustaw_vaultkeeper`: the fixed socket folder and group.
+  - ADL `20261126-03` of `gustav_vaultkeeper`: the fixed socket folder and group.
   - ADL `20261204-05` of plan-today: the default vault and system.
