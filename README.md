@@ -2,17 +2,15 @@
 
 This repository holds two Python packages and one protocol:
 
-| Part | Folder | Content | Delivery |
-| --- | --- | --- | --- |
-| `maya_auth` | [src/maya_auth/](src/maya_auth/) | The library: the credential store, its factory and sources, the vault store, the socket client | The wheel `maya-auth` |
-| `maya_auth_cli` | [src/maya_auth_cli/](src/maya_auth_cli/) | The command `auth` (the vault CLI) and the files that `create-vault` copies into a new vault | The apt package `maya-auth` installs it next to the wheel |
-| Protocol | [secrets.openrpc.json](secrets.openrpc.json) | The protocol between the credential store and a credential daemon | — |
+| Part | Content | Delivery |
+| --- | --- | --- |
+| `maya_auth` | The library: the credential store, its factory and sources, the vault store, the socket client | The wheel `maya-auth` |
+| `maya_auth_cli` | The command `auth` (the vault CLI) and the files that `create-vault` copies into a new vault | The apt package `maya-auth` installs it next to the wheel |
+| Protocol | The protocol between the credential store and a credential daemon: [secrets.openrpc.json](secrets.openrpc.json) | — |
 
 - A service or a tool reads its secrets through the library.
 - The command `auth` changes the vault files, the keys and the recipients.
-- The wheel holds only `maya_auth`. It has no command and no templates. The library does not import `maya_auth_cli`.
-
-Decisions: [ADL.md](ADL.md) and [adr/](adr/). Design of clone keys: [docs/clone-keys.md](docs/clone-keys.md).
+- The wheel holds only `maya_auth`. It has no command and no templates.
 
 ## Credential store
 
@@ -88,10 +86,9 @@ The preset `CredentialStoreFactory.default(socket=None)` asks these sources in t
 
 ### Entry ID
 
-`entry_id(vault, system)` gives the entry ID of the system in the vault: 32 hex digits, an HMAC of
-the name, keyed from the master key. A daemon can write the ID into its audit log. The ID does not
-show the name and does not tell if the system exists. An admin finds the system with
-`auth --vault <vault> get-system <ID>`. This needs the passphrase.
+`entry_id(vault, system)` gives the entry ID of the system in the vault: 32 hex digits.
+A daemon can write the ID into its audit log. The ID does not show the name and does not tell if the
+system exists. An admin finds the system with `auth --vault <vault> get-system <ID>`. This needs the passphrase.
 
 - Only the vault source gives the ID.
 - The result is `None` if the store has no vault source, the vault is not found or does not open,
@@ -142,8 +139,6 @@ CredentialStoreFactory.fake(secrets=[FakeSecret(vault="vault-example", system="E
   a `FakeSecret` gives a `Credential` with no secrets. Two `FakeSystem` records of the same system are an error.
 - `default` uses the defaults: the search, each clone key, and the access log.
 - Use `fake` in the unit tests of a service. A test that makes a store runs in its own process.
-  [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake preset
-  and against a temporary vault.
 
 ### Test vaults
 
@@ -203,11 +198,11 @@ The vault files are in the **vault home**, a separate git repository, e.g. `vaul
 | File in the vault home | Committed | Contents |
 | --- | --- | --- |
 | `vault.json` | yes | The vault: entry ID → encrypted name and encrypted entry. See "Entries". |
-| `master.enc.key` | yes | The master key (256 random bits, base64), encrypted with the passphrase. |
+| `master.enc.key` | yes | The master key, encrypted with the passphrase. |
 | `admin.enc.key` | yes | The admin private key, encrypted with the passphrase. Only `rotate-master-key` uses it. |
 | `admin.pub` | yes | The admin public key. It encrypts the name of each entry. |
-| `recipients/<name>.pub` | yes | Public key (RSA-3072) of the clone `<name>`. |
-| `recipients/<name>.master.enc` | yes | The master key, encrypted for `<name>` (RSA-OAEP, SHA-256). |
+| `recipients/<name>.pub` | yes | Public key of the clone `<name>`. |
+| `recipients/<name>.master.enc` | yes | The master key, encrypted for `<name>`. |
 | `recipients/<name>.inf` | yes | Information about the clone of `<name>`: OS, WSL, machine ID, IP addresses, path, repository URL. See [docs/clone-keys.md](docs/clone-keys.md#clone-information). |
 | `clone.<name>.key` | no | Private key of a clone. Plain, or encrypted with a key passphrase in the OS keyring. |
 | `entry-<ID>.json` | no | Edit file of one entry. See "Edit". |
@@ -221,10 +216,6 @@ To use an entry, a caller must know its exact name. Only `list-systems` lists th
 only in a terminal and needs the passphrase. `get-system` also finds a system by its entry ID or
 its encrypted name. This needs the passphrase too, and writes a line to `access.log`.
 
-- The entry ID is HMAC-SHA256 of the name. Its key comes from the master key.
-- Each entry is encrypted with AES-256-GCM. Its key comes from the master key and the name.
-- The name is also encrypted with the admin public key. Only the passphrase opens these names.
-  `rotate-master-key`, `list-systems` and `get-system` with an entry ID or an encrypted name need them.
 - `vault.json` shows no names, URLs or secrets. `openssl` cannot open an entry.
 
 ## Edit
@@ -273,9 +264,7 @@ key opens the vault there.
 
 ## Commands
 
-The command `auth` is the package `maya_auth_cli`. The apt package `maya-auth` installs it with the wheel.
-Its entry point is `maya_auth_cli.cli:main`. In this repository, `run.sh ARGS` runs it from the source
-and is the same as `auth ARGS`.
+The apt package `maya-auth` installs the command `auth` with the wheel.
 
 ```bash
 auth create-vault                      # new vault; asks for a new passphrase
@@ -460,22 +449,35 @@ time	vault	function	entry_id	caller
 - `caller` is the file name of the caller, in quotes.
 - The log holds no system name and no secret name. See [docs/clone-keys.md](docs/clone-keys.md#access-log).
 
-## Development
+## Build
+
+- `packaging/build-deb.sh [OUT_DIR]` builds `maya-auth_<VERSION>_all.deb` into `OUT_DIR`, default `dist/`. It needs
+  no root. It takes the bash completion from the argcomplete of `.venv/`, or of `$PYTHON`.
+- In this repository, `run.sh ARGS` runs the command `auth` from the source. It is the same as `auth ARGS`.
+
+## Tests
 
 - `run.sh test` makes the runtime in `.venv/`, installs the test dependencies and runs the tests of
   both packages, also mypy in strict mode. The tests write only into `.local_assets/`.
 - The hook tests need `sh` and `awk`.
+- [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake preset
+  and against a temporary vault.
 - The drift test compares `src/maya_auth_cli/templates/setup.sh` with `setup.sh` of maya-agent-kit. It
   needs the network. Run it alone with `run.sh test -m drift`. The workflow
   [weekly-tests.yml](.github/workflows/weekly-tests.yml) runs all tests one time each week.
-- Library source: [src/maya_auth/](src/maya_auth/). `vault/` holds the vault store, `sources/` holds the
-  sources of the credential store and the socket client.
-- CLI source: [src/maya_auth_cli/](src/maya_auth_cli/). `templates/` holds the files of a new vault.
-- Package files: [packaging/](packaging/). `packaging/build-deb.sh [OUT_DIR]` builds
-  `maya-auth_<VERSION>_all.deb` into `OUT_DIR`, default `dist/`. It needs no root. It takes the bash
-  completion from the argcomplete of `.venv/`, or of `$PYTHON`.
-- Release: push the tag `maya-auth-vX.Y.Z`. `packaging/VERSION` and the version in `pyproject.toml` must be
+
+## Release
+
+- Push the tag `maya-auth-vX.Y.Z`. `packaging/VERSION` and the version in `pyproject.toml` must be
   `X.Y.Z`. The workflow [release.yml](.github/workflows/release.yml) runs the tests and makes the release
   with the wheel, the `.deb` and `SHA256SUMS`. Then it installs the `.deb` in Ubuntu 24.04 and 26.04.
 - A release is immutable. If the install test fails, the workflow writes a warning into the release notes.
   Release a new version with the correction.
+
+## Source layout
+
+- [src/maya_auth/](src/maya_auth/): the library. `vault/` holds the vault store, `sources/` holds the
+  sources of the credential store and the socket client.
+- [src/maya_auth_cli/](src/maya_auth_cli/): the command `auth`. Its entry point is `maya_auth_cli.cli:main`.
+  `templates/` holds the files of a new vault.
+- [packaging/](packaging/): the files of the apt package.
