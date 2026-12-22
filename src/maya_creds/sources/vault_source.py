@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-from maya_auth.errors import MissKind
-from maya_auth.records import Credential
-from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
-from maya_auth.vault import search
-from maya_auth.vault.errors import CredentialError
-from maya_auth.vault.store import Store
+from maya_creds.errors import MissKind
+from maya_creds.records import Credential
+from maya_creds.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
+from maya_creds.vault import search
+from maya_creds.vault.errors import CredentialError
+from maya_creds.vault.store import Store
 
 
 class VaultSource(Source):
@@ -53,7 +53,7 @@ class VaultSource(Source):
 
     def enrol_hint(self, home: Path) -> str:
         """The command that enrols this clone into the vault of `home`."""
-        command = ["auth", "--vault-home", str(home), "enrol"]
+        command = ["creds", "--vault-home", str(home), "enrol"]
         if self._recipient is not None:
             command.append(self._recipient)
         return shlex.join(command)

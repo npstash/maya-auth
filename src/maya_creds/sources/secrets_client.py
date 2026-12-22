@@ -12,8 +12,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import BinaryIO
 
-from maya_auth.errors import CredentialStoreError
-from maya_auth.records import Credential
+from maya_creds.errors import CredentialStoreError
+from maya_creds.records import Credential
 
 TIMEOUT_S = 10.0                  # the time limit of each socket operation
 RESPONSE_MAX = 1024 * 1024        # the largest response line in bytes

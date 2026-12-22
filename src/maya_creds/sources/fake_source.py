@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from types import MappingProxyType
 
-from maya_auth.errors import CredentialStoreError, MissKind
-from maya_auth.records import Credential, FakeSecret, FakeSystem
-from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
+from maya_creds.errors import CredentialStoreError, MissKind
+from maya_creds.records import Credential, FakeSecret, FakeSystem
+from maya_creds.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 
 
 def _same(secret: FakeSecret, vault: str, system: str, key: str) -> bool:

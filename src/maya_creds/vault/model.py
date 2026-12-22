@@ -8,7 +8,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from maya_auth.vault.errors import CredentialError
+from maya_creds.vault.errors import CredentialError
 
 Doc = dict[str, object]   # a JSON object
 

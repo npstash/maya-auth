@@ -5,7 +5,7 @@ from __future__ import annotations
 import getpass
 import sys
 
-from maya_auth.vault.errors import CredentialError
+from maya_creds.vault.errors import CredentialError
 
 
 def tty() -> bool:

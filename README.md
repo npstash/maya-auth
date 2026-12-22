@@ -1,16 +1,16 @@
-# maya-auth — credential store and vault CLI
+# maya-creds — credential store and vault CLI
 
 This repository holds two Python packages and one protocol:
 
 | Part | Content | Delivery |
 | --- | --- | --- |
-| `maya_auth` | The library: the credential store, its factory and sources, the vault store, the socket client | The wheel `maya-auth` |
-| `maya_auth_cli` | The command `auth` (the vault CLI) and the files that `create-vault` copies into a new vault | The apt package `maya-auth` installs it next to the wheel |
+| `maya_creds` | The library: the credential store, its factory and sources, the vault store, the socket client | The wheel `maya-creds` |
+| `maya_creds_cli` | The command `creds` (the vault CLI) and the files that `create-vault` copies into a new vault | The apt package `maya-creds` installs it next to the wheel |
 | Protocol | The protocol between the credential store and a credential daemon: [secrets.openrpc.json](secrets.openrpc.json) | — |
 
 - A service or a tool reads its secrets through the library.
-- The command `auth` changes the vault files, the keys and the recipients.
-- The wheel holds only `maya_auth`. It has no command and no templates.
+- The command `creds` changes the vault files, the keys and the recipients.
+- The wheel holds only `maya_creds`. It has no command and no templates.
 
 ## Credential store
 
@@ -19,7 +19,7 @@ not select a source. Code, skills and rules hold no vault name and no system nam
 arguments or from its configuration.
 
 ```python
-from maya_auth import CredentialStoreFactory
+from maya_creds import CredentialStoreFactory
 
 store = CredentialStoreFactory.default(socket=socket_path)
 with store.preload() as preload:
@@ -51,7 +51,7 @@ cred.secrets          # an immutable map: {"token": ..., "user": ...}
 The preset `CredentialStoreFactory.default(socket=None)` asks these sources in this order:
 
 1. **Socket:** a credential daemon on a Unix socket, through [secrets.openrpc.json](secrets.openrpc.json).
-   The socket path is the argument `socket` if it is not empty, else the variable `AUTH_TRANSPORT_SOCKET`.
+   The socket path is the argument `socket` if it is not empty, else the variable `CREDS_TRANSPORT_SOCKET`.
    Without both, the store has no socket source. The tool has no default socket path.
 2. **Vault:** the vault home of the vault name, opened with a clone key of this clone. See "Finding the vault".
 3. **Environment:** the variable `env`, else the file that the variable `<env>_FILE` gives.
@@ -88,7 +88,7 @@ The preset `CredentialStoreFactory.default(socket=None)` asks these sources in t
 
 `entry_id(vault, system)` gives the entry ID of the system in the vault: 32 hex digits.
 A daemon can write the ID into its audit log. The ID does not show the name and does not tell if the
-system exists. An admin finds the system with `auth --vault <vault> get-system <ID>`. This needs the passphrase.
+system exists. An admin finds the system with `creds --vault <vault> get-system <ID>`. This needs the passphrase.
 
 - Only the vault source gives the ID.
 - The result is `None` if the store has no vault source, the vault is not found or does not open,
@@ -142,12 +142,12 @@ CredentialStoreFactory.fake(secrets=[FakeSecret(vault="vault-example", system="E
 
 ### Test vaults
 
-`maya_auth.testing.make_vault` makes a real vault for a test, e.g. for a daemon or for an
-integration test of the vault source. It changes no module of `maya_auth` and uses no OS keyring.
+`maya_creds.testing.make_vault` makes a real vault for a test, e.g. for a daemon or for an
+integration test of the vault source. It changes no module of `maya_creds` and uses no OS keyring.
 
 ```python
-from maya_auth import CredentialStoreFactory, VaultHome
-from maya_auth.testing import make_vault
+from maya_creds import CredentialStoreFactory, VaultHome
+from maya_creds.testing import make_vault
 
 home = make_vault(home=tmp_path / "vaults" / "vault-example", systems={"Example API 01": {"token": "t1"}},
                   recipient="test-clone")
@@ -178,13 +178,13 @@ The package exports only these names:
 | `SourceMiss` | The reason of one source: `source`, `kind`, `text` |
 | `MissKind` | `ABSENT`, `NOT_GRANTED`, `LOCKED`, `MISSING` |
 
-The module `maya_auth.testing` is public too: see "Test vaults". The other modules are internal.
+The module `maya_creds.testing` is public too: see "Test vaults". The other modules are internal.
 
 ## Finding the vault
 
 Each vault is a repository `vault-<name>` in the folder `vaults/`.
 
-- The store and `auth --vault NAME` search `vaults/NAME` in the working folder, then in each parent folder.
+- The store and `creds --vault NAME` search `vaults/NAME` in the working folder, then in each parent folder.
 - An argument replaces the search: `CredentialStoreFactory.vaults(homes=...)` in Python, `--vault-home DIR` in the CLI.
 - No environment variable selects the vault home.
 - The CLI has no default vault. Without `--vault` and `--vault-home`, it stops and gives the folders of
@@ -220,10 +220,10 @@ its encrypted name. This needs the passphrase too, and writes a line to `access.
 
 ## Edit
 
-1. `auth edit NAME ...` writes an edit file `entry-<ID>.json` for each system into the
+1. `creds edit NAME ...` writes an edit file `entry-<ID>.json` for each system into the
    vault home, and prints its path. The file has each field. A field without a value is empty.
 2. Change the file. Do not change `name` and `revision`.
-3. `auth sync` applies each edit file, then deletes it. Commit the vault home.
+3. `creds sync` applies each edit file, then deletes it. Commit the vault home.
 
 ```json
 {
@@ -264,38 +264,38 @@ key opens the vault there.
 
 ## Commands
 
-The apt package `maya-auth` installs the command `auth` with the wheel.
+The apt package `maya-creds` installs the command `creds` with the wheel.
 
 ```bash
-auth create-vault                      # new vault; asks for a new passphrase
-auth enrol [NAME] [--provider P]       # key pair for this clone; P: auto, keyring, systemd-creds, none
-auth approve-enrol NAME                # in a trusted clone: approve a request
-auth refresh-inf [NAME]                # write the .inf of this clone again; see docs/clone-keys.md
-auth recipients                        # each recipient: state, this clone, facts of its .inf
-auth unenrol [NAME]                    # delete the recipient files; see "Unenrolment"
-auth delete-private-clone-key [NAME]   # after the push of unenrol; the provider entry stays
-auth unenrol-and-rotate-master-key NAME  # unenrol, new master key; needs the passphrase
-auth rotate-master-key                 # new master key, same passphrase; needs the passphrase
-auth change-passphrase                 # new passphrase, same keys; needs the old passphrase
-auth list-keyring-secrets              # key passphrases of this tool in the OS keyring
-auth delete-keyring-secret NAME ...    # delete them, and the key files they open here
-auth delete-all-keyring-secrets        # delete all of them, and the key files they open here
-auth push-enrol                        # commit and push new recipient files; see "Push"
-auth list-systems                      # the names of all systems; only in a terminal, needs the passphrase
-auth list-systems --details            # each system as get-system shows it; no values
-auth edit SYSTEM ...                   # write edit files; see "Edit"
-auth sync                              # apply the edit files
-auth get-system SYSTEM                 # url, secret names, authority info; no values
+creds create-vault                      # new vault; asks for a new passphrase
+creds enrol [NAME] [--provider P]       # key pair for this clone; P: auto, keyring, systemd-creds, none
+creds approve-enrol NAME                # in a trusted clone: approve a request
+creds refresh-inf [NAME]                # write the .inf of this clone again; see docs/clone-keys.md
+creds recipients                        # each recipient: state, this clone, facts of its .inf
+creds unenrol [NAME]                    # delete the recipient files; see "Unenrolment"
+creds delete-private-clone-key [NAME]   # after the push of unenrol; the provider entry stays
+creds unenrol-and-rotate-master-key NAME  # unenrol, new master key; needs the passphrase
+creds rotate-master-key                 # new master key, same passphrase; needs the passphrase
+creds change-passphrase                 # new passphrase, same keys; needs the old passphrase
+creds list-keyring-secrets              # key passphrases of this tool in the OS keyring
+creds delete-keyring-secret NAME ...    # delete them, and the key files they open here
+creds delete-all-keyring-secrets        # delete all of them, and the key files they open here
+creds push-enrol                        # commit and push new recipient files; see "Push"
+creds list-systems                      # the names of all systems; only in a terminal, needs the passphrase
+creds list-systems --details            # each system as get-system shows it; no values
+creds edit SYSTEM ...                   # write edit files; see "Edit"
+creds sync                              # apply the edit files
+creds get-system SYSTEM                 # url, secret names, authority info; no values
                                        # SYSTEM: name, entry ID or encrypted name; the last two need the passphrase
-auth get-secret SYSTEM KEY             # print one secret value
-auth set-system SYSTEM [--url U] [--info LINE ...] [--secret KEY=VALUE ...] [--secret-file KEY=PATH ...]
-auth delete-system SYSTEM
-auth rename-system SYSTEM NEW
-auth rename-secret SYSTEM OLD NEW
-auth copy-system SYSTEM --to-vault NAME    # copy into another vault; see "Copy and move"
-auth move-system SYSTEM --to-vault NAME    # copy, then delete in this vault
-auth --vault-home DIR ...
-auth --vault NAME ...
+creds get-secret SYSTEM KEY             # print one secret value
+creds set-system SYSTEM [--url U] [--info LINE ...] [--secret KEY=VALUE ...] [--secret-file KEY=PATH ...]
+creds delete-system SYSTEM
+creds rename-system SYSTEM NEW
+creds rename-secret SYSTEM OLD NEW
+creds copy-system SYSTEM --to-vault NAME    # copy into another vault; see "Copy and move"
+creds move-system SYSTEM --to-vault NAME    # copy, then delete in this vault
+creds --vault-home DIR ...
+creds --vault NAME ...
 ```
 
 `set-system --secret-file KEY=PATH` reads the file `PATH` as UTF-8. The content, unchanged, is the value of
@@ -312,30 +312,30 @@ After `enrol`, `approve-enrol`, `unenrol`, `unenrol-and-rotate-master-key`,
 vault home. After `copy-system`, commit and push the target vault home. After `move-system`,
 commit and push the two vault homes. `push-enrol` does this for `enrol` and `approve-enrol`.
 
-## Install the auth command
+## Install the creds command
 
-The apt package `maya-auth` installs the command `auth` and its bash completion. Add the package source one time:
+The apt package `maya-creds` installs the command `creds` and its bash completion. Add the package source one time:
 
 ```bash
 echo 'deb [trusted=yes] https://npstash.github.io/apt stable main' | sudo tee /etc/apt/sources.list.d/npstash.list
 sudo apt update
-sudo apt install maya-auth
+sudo apt install maya-creds
 ```
 
 Or install the `.deb` of a release directly:
 
 ```bash
 version=X.Y.Z
-curl -fLO "https://github.com/npstash/maya-auth/releases/download/maya-auth-v$version/maya-auth_${version}_all.deb"
-sudo apt install "./maya-auth_${version}_all.deb"
+curl -fLO "https://github.com/npstash/maya-creds/releases/download/maya-creds-v$version/maya-creds_${version}_all.deb"
+sudo apt install "./maya-creds_${version}_all.deb"
 ```
 
 - The package needs Python 3.12 to 3.14 and `python3-venv`.
-- It installs the CLI into `/opt/maya-auth/src/` and the command `/usr/bin/auth`.
-- Its postinst makes `/opt/maya-auth/.venv` and installs the wheel `maya-auth` of the same release
+- It installs the CLI into `/opt/maya-creds/src/` and the command `/usr/bin/creds`.
+- Its postinst makes `/opt/maya-creds/.venv` and installs the wheel `maya-creds` of the same release
   from GitHub, and the dependencies from PyPI. The installation needs access to the two sites.
-- The bash completion is `/usr/share/bash-completion/completions/auth`. It needs the package `bash-completion`.
-- `apt remove maya-auth` also deletes `/opt/maya-auth/.venv`.
+- The bash completion is `/usr/share/bash-completion/completions/creds`. It needs the package `bash-completion`.
+- `apt remove maya-creds` also deletes `/opt/maya-creds/.venv`.
 
 ## Copy and move
 
@@ -355,11 +355,11 @@ the target vault from `--to-vault NAME` or `--to-vault-home DIR`.
 
 Each clone gets its own key pair. Do not copy keys between clones.
 
-- **In a terminal:** `auth enrol`. It shows the key passphrases of this tool in the OS
+- **In a terminal:** `creds enrol`. It shows the key passphrases of this tool in the OS
   keyring, and asks for each one if it is to be deleted. It asks if the new key passphrase
   goes into the keyring. Then it asks for the passphrase. With the passphrase, the clone is
   enrolled at once. With an empty answer, the result is a request.
-- **Without a terminal** (agent, cloud): `auth enrol` uses the keyring if there is one, and
+- **Without a terminal** (agent, cloud): `creds enrol` uses the keyring if there is one, and
   writes a request. With no name, it generates one: `auto-<computer>-<user>-<yyyymmdd>[-<N>]`.
   See [docs/clone-keys.md](docs/clone-keys.md#generated-names).
 - **Provider:** `--provider` selects the store of the key passphrase: `auto` (default, as above),
@@ -373,7 +373,7 @@ Each clone gets its own key pair. Do not copy keys between clones.
   `plain, not encrypted: no keyring was used`.
 - **Clone information:** each `enrol` writes `recipients/<name>.inf` beside the `.pub`.
 - **Approval of a request:** push `recipients/<name>.pub` and `recipients/<name>.inf`, e.g. with
-  `auth push-enrol`. In a trusted clone, pull and run `auth approve-enrol <name>`. It shows the
+  `creds push-enrol`. In a trusted clone, pull and run `creds approve-enrol <name>`. It shows the
   `.inf`. Compare the fingerprint with the one from `enrol`. Push. Pull in the new clone.
 
 The tool sets mode 600 on each key file. If WSL ignores file modes on `/mnt/<drive>`, the tool
@@ -382,7 +382,7 @@ shows the fix: `options = "metadata"` under `[automount]` in `/etc/wsl.conf`, th
 
 ## Push
 
-`auth push-enrol` commits and pushes the enrolments. It runs only in a terminal.
+`creds push-enrol` commits and pushes the enrolments. It runs only in a terminal.
 
 1. It walks up from the working folder through each git repository. It stops at a repository
    that does not hold the previous one as a submodule.
@@ -403,9 +403,9 @@ If a rebase fails, the tool aborts it and stops. The commit stays local.
 `unenrol` deletes `recipients/<name>.pub`, `.master.enc` and `.inf`. It needs no passphrase and
 does not change the master key. It works for an approved recipient and for a request.
 
-1. `auth unenrol`: the recipient of this clone. `auth unenrol NAME`: any recipient.
+1. `creds unenrol`: the recipient of this clone. `creds unenrol NAME`: any recipient.
 2. Commit and push the vault home.
-3. `auth delete-private-clone-key`: it deletes `clone.<name>.key`. The provider entry stays,
+3. `creds delete-private-clone-key`: it deletes `clone.<name>.key`. The provider entry stays,
    because it can open key files in other vaults. It refuses while the recipient files are in
    the vault home or in its upstream branch.
 
@@ -424,8 +424,8 @@ Both need the passphrase, so run them in a terminal. Each entry gets a new ID.
 needs the old passphrase.
 
 Each of these commands copies the vault files first. The copy goes into
-`.local_assets/maya-auth-backups/` of the top repository that holds the vault home. If the vault
-home is not a submodule, the copy goes into `.local_assets/maya-auth-backups/` beside the vault home.
+`.local_assets/maya-creds-backups/` of the top repository that holds the vault home. If the vault
+home is not a submodule, the copy goes into `.local_assets/maya-creds-backups/` beside the vault home.
 
 After `delete-system` and `move-system`, the CLI recommends a rotation of the master key.
 `sync` does this too when it removes a secret. The CLI prints the `rotate-master-key` command
@@ -445,15 +445,15 @@ time	vault	function	entry_id	caller
 
 - `vault` is the folder name of the vault home.
 - `function` is the library method (`get_secret`, `get_credential`), the CLI command or the key event (`open-failed`).
-- `entry_id` is the entry ID of the system, or empty. `auth --vault <vault> get-system <ID>` resolves it.
+- `entry_id` is the entry ID of the system, or empty. `creds --vault <vault> get-system <ID>` resolves it.
 - `caller` is the file name of the caller, in quotes.
 - The log holds no system name and no secret name. See [docs/clone-keys.md](docs/clone-keys.md#access-log).
 
 ## Build
 
-- `packaging/build-deb.sh [OUT_DIR]` builds `maya-auth_<VERSION>_all.deb` into `OUT_DIR`, default `dist/`. It needs
+- `packaging/build-deb.sh [OUT_DIR]` builds `maya-creds_<VERSION>_all.deb` into `OUT_DIR`, default `dist/`. It needs
   no root. It takes the bash completion from the argcomplete of `.venv/`, or of `$PYTHON`.
-- In this repository, `run.sh ARGS` runs the command `auth` from the source. It is the same as `auth ARGS`.
+- In this repository, `run.sh ARGS` runs the command `creds` from the source. It is the same as `creds ARGS`.
 
 ## Tests
 
@@ -462,13 +462,13 @@ time	vault	function	entry_id	caller
 - The hook tests need `sh` and `awk`.
 - [tests/test_store_contract.py](tests/test_store_contract.py) runs the same cases against the fake preset
   and against a temporary vault.
-- The drift test compares `src/maya_auth_cli/templates/setup.sh` with `setup.sh` of maya-agent-kit. It
+- The drift test compares `src/maya_creds_cli/templates/setup.sh` with `setup.sh` of maya-agent-kit. It
   needs the network. Run it alone with `run.sh test -m drift`. The workflow
   [weekly-tests.yml](.github/workflows/weekly-tests.yml) runs all tests one time each week.
 
 ## Release
 
-- Push the tag `maya-auth-vX.Y.Z`. `packaging/VERSION` and the version in `pyproject.toml` must be
+- Push the tag `maya-creds-vX.Y.Z`. `packaging/VERSION` and the version in `pyproject.toml` must be
   `X.Y.Z`. The workflow [release.yml](.github/workflows/release.yml) runs the tests and makes the release
   with the wheel, the `.deb` and `SHA256SUMS`. Then it installs the `.deb` in Ubuntu 24.04 and 26.04.
 - A release is immutable. If the install test fails, the workflow writes a warning into the release notes.
@@ -476,8 +476,8 @@ time	vault	function	entry_id	caller
 
 ## Source layout
 
-- [src/maya_auth/](src/maya_auth/): the library. `vault/` holds the vault store, `sources/` holds the
+- [src/maya_creds/](src/maya_creds/): the library. `vault/` holds the vault store, `sources/` holds the
   sources of the credential store and the socket client.
-- [src/maya_auth_cli/](src/maya_auth_cli/): the command `auth`. Its entry point is `maya_auth_cli.cli:main`.
+- [src/maya_creds_cli/](src/maya_creds_cli/): the command `creds`. Its entry point is `maya_creds_cli.cli:main`.
   `templates/` holds the files of a new vault.
 - [packaging/](packaging/): the files of the apt package.

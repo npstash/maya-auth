@@ -15,17 +15,17 @@ import pytest
 
 from daemon_double import Answer, DaemonDouble
 from helpers import daemons, in_new_process, isolate, show, workdir  # noqa: F401 - fixtures
-from maya_auth import (Credential, CredentialStore, CredentialStoreError, CredentialStoreFactory, FakeSecret,
+from maya_creds import (Credential, CredentialStore, CredentialStoreError, CredentialStoreFactory, FakeSecret,
                        FakeSystem, MissKind, Preload, SecretNotFoundError, SourceMiss, VaultHome)
-from maya_auth.names import check_secret_query
-from maya_auth.sources.base import CredentialQuery, SecretQuery, Source
-from maya_auth.sources.chain import SourceChain
-from maya_auth.sources.env_source import EnvSource
-from maya_auth.sources.fake_source import FakeSource
-from maya_auth.sources.socket_source import SocketSource
-from maya_auth.sources.vault_source import VaultSource
-from maya_auth.testing import make_vault
-from maya_auth.vault import store as vs
+from maya_creds.names import check_secret_query
+from maya_creds.sources.base import CredentialQuery, SecretQuery, Source
+from maya_creds.sources.chain import SourceChain
+from maya_creds.sources.env_source import EnvSource
+from maya_creds.sources.fake_source import FakeSource
+from maya_creds.sources.socket_source import SocketSource
+from maya_creds.sources.vault_source import VaultSource
+from maya_creds.testing import make_vault
+from maya_creds.vault import store as vs
 
 VAULT = "vault-example"
 SYSTEM = "Example API 01"
@@ -36,7 +36,7 @@ PASSPHRASE = "test-passphrase"     # a value that no error message may show
 
 
 class StartDaemon(Protocol):
-    def __call__(self, name: str = "auth.sock", granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
+    def __call__(self, name: str = "creds.sock", granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
                  failed: frozenset[str] = frozenset(), answer: Answer | None = None,
                  systems: Mapping[tuple[str, str], tuple[str | None, tuple[str, ...]]] | None = None) -> DaemonDouble: ...
 
@@ -44,7 +44,7 @@ class StartDaemon(Protocol):
 @pytest.fixture
 def start_daemon(workdir: Path, daemons: list[DaemonDouble]) -> StartDaemon:
     """Start a daemon on the socket `name` in the working folder."""
-    def start(name: str = "auth.sock", granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
+    def start(name: str = "creds.sock", granted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
               failed: frozenset[str] = frozenset(), answer: Answer | None = None,
               systems: Mapping[tuple[str, str], tuple[str | None, tuple[str, ...]]] | None = None) -> DaemonDouble:
         daemon = DaemonDouble(path=Path(name), granted=granted, failed=failed, answer=answer, systems=systems)
@@ -114,8 +114,8 @@ def texts(error: SecretNotFoundError) -> tuple[str, ...]:
 # -- the public API ------------------------------------------------------------------------------
 
 def test_the_package_exports_only_the_public_api() -> None:
-    import maya_auth
-    assert sorted(maya_auth.__all__) == ["Credential", "CredentialStore", "CredentialStoreError",
+    import maya_creds
+    assert sorted(maya_creds.__all__) == ["Credential", "CredentialStore", "CredentialStoreError",
                                          "CredentialStoreFactory", "FakeSecret", "FakeSystem", "MissKind", "Preload",
                                          "SecretNotFoundError", "SourceMiss", "VaultHome"]
     assert issubclass(SecretNotFoundError, CredentialStoreError)
@@ -164,8 +164,8 @@ def test_the_sources_are_asked_in_their_order(workdir: Path, start_daemon: Start
     vault_in_workdir(workdir=workdir)
     start_daemon(granted={(VAULT, SYSTEM): {"token": "from-socket"}})
     monkeypatch.setenv("EXAMPLE_TOKEN", "from-env")
-    assert find(sources=default_sources(socket="auth.sock"), env="EXAMPLE_TOKEN") == "from-socket"
-    assert find(sources=default_sources(socket="auth.sock"), system=OTHER, env="EXAMPLE_TOKEN") == "from-env"
+    assert find(sources=default_sources(socket="creds.sock"), env="EXAMPLE_TOKEN") == "from-socket"
+    assert find(sources=default_sources(socket="creds.sock"), system=OTHER, env="EXAMPLE_TOKEN") == "from-env"
     assert find(sources=default_sources(), env="EXAMPLE_TOKEN") == "from-vault"
 
 
@@ -173,7 +173,7 @@ def test_not_granted_goes_to_the_next_source(workdir: Path, start_daemon: StartD
                                              monkeypatch: pytest.MonkeyPatch) -> None:
     daemon = start_daemon(granted={})
     monkeypatch.setenv("EXAMPLE_TOKEN", "t")
-    assert find(sources=default_sources(socket="auth.sock"), env="EXAMPLE_TOKEN") == "t"
+    assert find(sources=default_sources(socket="creds.sock"), env="EXAMPLE_TOKEN") == "t"
     assert len(daemon.requests) == 1
 
 
@@ -181,7 +181,7 @@ def test_failed_stops_the_search(start_daemon: StartDaemon, monkeypatch: pytest.
     start_daemon(failed=frozenset({VAULT}))
     monkeypatch.setenv("EXAMPLE_TOKEN", "t")
     with pytest.raises(CredentialStoreError, match=r"error -32002 \(failed\)") as error:
-        find(sources=default_sources(socket="auth.sock"), env="EXAMPLE_TOKEN")
+        find(sources=default_sources(socket="creds.sock"), env="EXAMPLE_TOKEN")
     assert not isinstance(error.value, SecretNotFoundError)
 
 
@@ -192,7 +192,7 @@ def test_a_damaged_response_stops_the_search(start_daemon: StartDaemon, raw: byt
     start_daemon(answer=lambda request: raw)
     monkeypatch.setenv("EXAMPLE_TOKEN", "t")
     with pytest.raises(CredentialStoreError, match="damaged response") as error:
-        find(sources=default_sources(socket="auth.sock"), env="EXAMPLE_TOKEN")
+        find(sources=default_sources(socket="creds.sock"), env="EXAMPLE_TOKEN")
     assert not isinstance(error.value, SecretNotFoundError)
 
 
@@ -217,7 +217,7 @@ def test_a_vault_home_that_does_not_open_goes_to_the_next_source(workdir: Path,
     assert find(sources=default_sources(), env="EXAMPLE_TOKEN") == "t"
     error = not_found(sources=vault_sources())
     assert texts(error)[0].startswith("vault: the vault home does not open: ")
-    assert str(error).endswith(f"To enrol this clone, run this command in a terminal: auth --vault-home {home} enrol")
+    assert str(error).endswith(f"To enrol this clone, run this command in a terminal: creds --vault-home {home} enrol")
 
 
 def test_an_unset_environment_variable_ends_the_search(workdir: Path) -> None:
@@ -229,7 +229,7 @@ def test_an_unset_environment_variable_ends_the_search(workdir: Path) -> None:
 
 def test_the_error_gives_the_reason_of_each_source_in_order(workdir: Path, start_daemon: StartDaemon) -> None:
     start_daemon(granted={})
-    error = not_found(sources=default_sources(socket="auth.sock"), env="EXAMPLE_TOKEN")
+    error = not_found(sources=default_sources(socket="creds.sock"), env="EXAMPLE_TOKEN")
     assert [reason.split(":")[0] for reason in texts(error)] == ["socket", "vault", "environment"]
     assert str(error).splitlines() == [
         f"no source gives the secret 'token' of the system '{SYSTEM}' in the vault '{VAULT}':",
@@ -252,7 +252,7 @@ def test_no_error_message_holds_a_secret_value(workdir: Path, start_daemon: Star
     start_daemon(granted={(VAULT, SYSTEM): {"password": SECRET}})
     monkeypatch.setenv("EXAMPLE_TOKEN", SECRET)
     monkeypatch.setenv("EXAMPLE_TOKEN_FILE", str(tmp_path / "missing"))
-    error = not_found(sources=default_sources(socket="auth.sock"), env="EXAMPLE_TOKEN")
+    error = not_found(sources=default_sources(socket="creds.sock"), env="EXAMPLE_TOKEN")
     assert SECRET not in str(error) and all(SECRET not in reason for reason in texts(error))
     assert "both set" in texts(error)[2]
     damaged = f'{{"jsonrpc": "2.0", "id": 1, "result": {{"secrets": {{"token": "{SECRET}"}}, "x": "{SECRET}"}}}}\n'
@@ -264,11 +264,11 @@ def test_no_error_message_holds_a_secret_value(workdir: Path, start_daemon: Star
 
 def test_each_reason_tells_its_source_and_its_kind(workdir: Path, start_daemon: StartDaemon) -> None:
     start_daemon(granted={(VAULT, OTHER): {"password": "p"}})
-    error = not_found(sources=default_sources(socket="auth.sock"), env="EXAMPLE_TOKEN")
+    error = not_found(sources=default_sources(socket="creds.sock"), env="EXAMPLE_TOKEN")
     assert [(r.source, r.kind) for r in error.reasons] == [
         ("socket", MissKind.NOT_GRANTED), ("vault", MissKind.ABSENT), ("environment", MissKind.MISSING)]
     assert all(isinstance(r, SourceMiss) for r in error.reasons)
-    granted = not_found(sources=default_sources(socket="auth.sock"), system=OTHER)
+    granted = not_found(sources=default_sources(socket="creds.sock"), system=OTHER)
     assert granted.reasons[0].kind is MissKind.MISSING
     no_env = not_found(sources=default_sources())
     assert [r.kind for r in no_env.reasons] == [MissKind.ABSENT, MissKind.ABSENT]
@@ -322,7 +322,7 @@ def test_the_vault_source_reads_no_variable_for_the_vault_home(workdir: Path, tm
                                                                monkeypatch: pytest.MonkeyPatch) -> None:
     vault_in_workdir(workdir=workdir)
     mounted = make_vault(home=tmp_path / "mounted", systems={SYSTEM: {"token": "from-mounted"}})
-    monkeypatch.setenv("AUTH_VAULT_HOME", str(mounted))
+    monkeypatch.setenv("CREDS_VAULT_HOME", str(mounted))
     assert find(sources=vault_sources()) == "from-vault"
 
 
@@ -342,7 +342,7 @@ def test_the_recipient_selects_the_clone_key(workdir: Path) -> None:
     assert find(sources=vault_sources(recipient="here")) == "from-vault"
     error = not_found(sources=vault_sources(recipient="other"))
     assert texts(error)[0].startswith("vault: the vault home does not open: ")
-    assert str(error).endswith(f"auth --vault-home {home} enrol other")
+    assert str(error).endswith(f"creds --vault-home {home} enrol other")
 
 
 def test_without_the_access_log_a_read_only_vault_home_works(workdir: Path) -> None:
@@ -376,8 +376,8 @@ def test_the_vault_source_opens_each_vault_one_time_in_a_read(workdir: Path, mon
 def test_get_credential_asks_the_socket_then_the_vault(workdir: Path, start_daemon: StartDaemon) -> None:
     make_vault(home=workdir / "vaults" / VAULT, systems={SYSTEM: {"token": "t", "user": "u"}})
     start_daemon(granted={(VAULT, OTHER): {"password": "p"}})
-    assert dict(find_credential(sources=default_sources(socket="auth.sock"), system=OTHER).secrets) == {"password": "p"}
-    assert dict(find_credential(sources=default_sources(socket="auth.sock")).secrets) == {"token": "t", "user": "u"}
+    assert dict(find_credential(sources=default_sources(socket="creds.sock"), system=OTHER).secrets) == {"password": "p"}
+    assert dict(find_credential(sources=default_sources(socket="creds.sock")).secrets) == {"token": "t", "user": "u"}
     with pytest.raises(SecretNotFoundError) as error:
         find_credential(sources=default_sources(), system=OTHER)
     assert texts(error.value)[-1] == "environment: the environment gives no whole credential"
@@ -392,7 +392,7 @@ def test_get_credential_has_the_same_rules_of_the_search(workdir: Path, start_da
     assert not isinstance(stopped.value, SecretNotFoundError)
     with pytest.raises(SecretNotFoundError) as error:
         find_credential(sources=vault_sources())
-    assert str(error.value).endswith(f"auth --vault-home {home} enrol")
+    assert str(error.value).endswith(f"creds --vault-home {home} enrol")
 
 
 def test_get_credential_gives_the_url_and_the_authority_information(workdir: Path, start_daemon: StartDaemon) -> None:
@@ -408,11 +408,11 @@ def test_get_credential_gives_the_url_and_the_authority_information(workdir: Pat
                                           authority_info=("fake",))])
     assert described(credential=find_credential(sources=vault_sources())) == \
         "https://vault.example.com ('first', 'second') {'token': 't'}"
-    assert described(credential=find_credential(sources=default_sources(socket="auth.sock"))) == \
+    assert described(credential=find_credential(sources=default_sources(socket="creds.sock"))) == \
         "https://socket.example.com ('socket',) {'token': 's'}"
     assert described(credential=find_credential(sources=[fake])) == "https://fake.example.com ('fake',) {'token': 'f'}"
     assert [described(credential=find_credential(sources=sources, system=OTHER))
-            for sources in (vault_sources(), default_sources(socket="auth.sock"), [fake])] == [
+            for sources in (vault_sources(), default_sources(socket="creds.sock"), [fake])] == [
         "None () {'password': 'p'}", "None () {'password': 'q'}", "None () {'password': 'g'}"]
 
 
@@ -465,7 +465,7 @@ def test_the_block_keeps_each_value_and_removes_the_variables(workdir: Path, sta
     monkeypatch.setenv("EXAMPLE_DB_PASSWORD_FILE", str(file))
     monkeypatch.setenv("OTHER", "x")
     cache: dict[SecretQuery, str] = {}
-    with Preload(sources=default_sources(socket="auth.sock"), cache=cache) as preload:
+    with Preload(sources=default_sources(socket="creds.sock"), cache=cache) as preload:
         preload.read(vault=VAULT, system=SYSTEM, key="token", env="EXAMPLE_API_TOKEN")
         preload.read(vault=VAULT, system=VAULT_ONLY, key="token")
         preload.read(vault=VAULT, system=OTHER, key="password", env="EXAMPLE_DB_PASSWORD")
@@ -488,7 +488,7 @@ def test_the_block_keeps_one_read_open(workdir: Path, start_daemon: StartDaemon,
         real(self)
 
     monkeypatch.setattr(vs.Store, "open", open_)
-    with Preload(sources=default_sources(socket="auth.sock"), cache={}) as preload:
+    with Preload(sources=default_sources(socket="creds.sock"), cache={}) as preload:
         assert opened == []                                                   # the vault opens at the first need
         for system, key in ((SYSTEM, "token"), (SYSTEM, "user"), (OTHER, "password"), (VAULT_ONLY, "token"),
                             (VAULT_ONLY, "user")):
@@ -499,7 +499,7 @@ def test_the_block_keeps_one_read_open(workdir: Path, start_daemon: StartDaemon,
 
 def test_a_failed_read_raises_at_once(workdir: Path, start_daemon: StartDaemon) -> None:
     start_daemon(failed=frozenset({"vault-failed"}))
-    with Preload(sources=default_sources(socket="auth.sock"), cache={}) as preload:
+    with Preload(sources=default_sources(socket="creds.sock"), cache={}) as preload:
         with pytest.raises(SecretNotFoundError) as error:
             preload.read(vault=VAULT, system=SYSTEM, key="token", env="EXAMPLE_TOKEN")
         assert [(r.source, r.kind) for r in error.value.reasons] == [
@@ -548,7 +548,7 @@ def test_a_read_outside_the_block_raises() -> None:
 # -- the presets and the store: each scenario runs in a new process ------------------------------
 
 def scenario_default_store() -> None:
-    store = CredentialStoreFactory.default(socket="auth.sock")
+    store = CredentialStoreFactory.default(socket="creds.sock")
     with store.preload() as preload:
         preload.read(vault=VAULT, system=SYSTEM, key="token", env="EXAMPLE_API_TOKEN")
         preload.read(vault=VAULT, system=VAULT_ONLY, key="token", env="EXAMPLE_API_TOKEN")
@@ -573,7 +573,7 @@ def test_the_default_store_preloads_from_the_socket_the_vault_and_the_environmen
 
 
 def scenario_fresh_read() -> None:
-    store = CredentialStoreFactory.default(socket="auth.sock")
+    store = CredentialStoreFactory.default(socket="creds.sock")
     show(lambda: store.get_secret(vault=VAULT, system=SYSTEM, key="token"))
     show(lambda: store.get_secret(vault=VAULT, system=SYSTEM, key="token"))
     show(lambda: store.get_secret(vault=VAULT, system=OTHER, key="token"))
@@ -588,7 +588,7 @@ def test_get_secret_without_a_preload_reads_from_the_socket_and_the_vault_only(
 
 
 def scenario_credential_read() -> None:
-    store = CredentialStoreFactory.default(socket="auth.sock")
+    store = CredentialStoreFactory.default(socket="creds.sock")
     with store.preload() as preload:
         preload.read(vault=VAULT, system=SYSTEM, key="token")
     for _ in range(2):
@@ -624,7 +624,7 @@ def scenario_socket_from_the_argument() -> None:
 def test_the_socket_path_is_the_argument_else_the_variable(workdir: Path, start_daemon: StartDaemon) -> None:
     start_daemon(name="a.sock", granted={(VAULT, SYSTEM): {"token": "from-a"}})
     start_daemon(name="b.sock", granted={(VAULT, SYSTEM): {"token": "from-b"}})
-    env = {"AUTH_TRANSPORT_SOCKET": "a.sock"}
+    env = {"CREDS_TRANSPORT_SOCKET": "a.sock"}
     assert in_new_process(scenario=scenario_socket_from_the_variable, cwd=workdir, env=env) == ["from-a"]
     assert in_new_process(scenario=scenario_socket_from_the_argument, cwd=workdir, env=env) == ["from-b"]
 
@@ -669,7 +669,7 @@ def test_the_vaults_store_has_only_the_vault_source(workdir: Path) -> None:
     other = make_vault(home=workdir / "other", systems={SYSTEM: {"token": "from-other", "user": "u"}},
                        recipient="here")
     lines = in_new_process(scenario=scenario_vaults_store, cwd=workdir,
-                           env={"EXAMPLE_TOKEN": "from-env", "AUTH_TRANSPORT_SOCKET": "auth.sock"})
+                           env={"EXAMPLE_TOKEN": "from-env", "CREDS_TRANSPORT_SOCKET": "creds.sock"})
     assert lines == [
         "from-other", "SecretNotFoundError: vault absent", "None () {'token': 'from-other', 'user': 'u'}", "True", "None",
         "None", "from-other"]
@@ -773,7 +773,7 @@ def test_the_vault_source_writes_the_access_log_with_the_caller(workdir: Path) -
     assert len(line) == 5 and "token" not in line and SYSTEM not in line
 
 
-# -- maya_auth.testing ---------------------------------------------------------------------------
+# -- maya_creds.testing ---------------------------------------------------------------------------
 
 def test_the_test_vault_opens_with_its_clone_key(tmp_path: Path) -> None:
     home = make_vault(home=tmp_path / "vault-example", systems={SYSTEM: {"token": "t", "user": "u"}},

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from maya_auth.errors import CredentialStoreError
-from maya_auth.sources.base import CredentialQuery, SecretQuery
-from maya_auth.vault.model import NAME
+from maya_creds.errors import CredentialStoreError
+from maya_creds.sources.base import CredentialQuery, SecretQuery
+from maya_creds.vault.model import NAME
 
 
 def check_vault_name(vault: object, what: str = "vault name") -> str:

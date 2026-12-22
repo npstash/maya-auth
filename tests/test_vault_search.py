@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from helpers import isolate  # noqa: F401 - fixture
-from maya_auth.vault import search
+from maya_creds.vault import search
 
 
 @pytest.fixture

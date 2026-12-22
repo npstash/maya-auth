@@ -1,0 +1,4 @@
+#!/bin/sh
+# The command creds of the package maya-creds.
+# -P keeps the working folder out of the module path. -B writes no bytecode into /opt/maya-creds/src.
+PYTHONPATH=/opt/maya-creds/src exec /opt/maya-creds/.venv/bin/python -P -B -m maya_creds_cli "$@"

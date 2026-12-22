@@ -8,12 +8,12 @@ from dataclasses import replace
 from types import MappingProxyType, TracebackType
 from typing import Final
 
-from maya_auth.errors import CredentialStoreError
-from maya_auth.names import check_credential_query, check_secret_query
-from maya_auth.records import Credential
-from maya_auth.sources.base import SecretQuery, Source
-from maya_auth.sources.chain import SourceChain
-from maya_auth.sources.env_source import EnvSource, remove_variable
+from maya_creds.errors import CredentialStoreError
+from maya_creds.names import check_credential_query, check_secret_query
+from maya_creds.records import Credential
+from maya_creds.sources.base import SecretQuery, Source
+from maya_creds.sources.chain import SourceChain
+from maya_creds.sources.env_source import EnvSource, remove_variable
 
 # Only the factory gives this object to the constructor of CredentialStore.
 _FACTORY_KEY: Final[object] = object()
@@ -134,7 +134,7 @@ class CredentialStore:
     def entry_id(self, vault: str, system: str) -> str | None:
         """Give the entry ID of the system in the vault: the HMAC of the name, keyed from the master key.
 
-        The ID does not tell if the system exists, and it does not show the name. `auth --vault <vault>
+        The ID does not tell if the system exists, and it does not show the name. `creds --vault <vault>
         get-system <ID>` gives the system with the passphrase. Give None if the store has no vault source,
         the vault is not found or does not open, or a name is not valid. Never raise for these cases.
         """

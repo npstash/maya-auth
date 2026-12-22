@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TypeVar
 
-from maya_auth.errors import SecretNotFoundError, SourceMiss
-from maya_auth.records import Credential
-from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
+from maya_creds.errors import SecretNotFoundError, SourceMiss
+from maya_creds.records import Credential
+from maya_creds.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 
 T = TypeVar("T")
 

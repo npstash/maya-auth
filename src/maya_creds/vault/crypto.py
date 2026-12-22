@@ -13,8 +13,8 @@ from secrets import token_bytes
 
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from maya_auth.vault.errors import CredentialError
-from maya_auth.vault.model import ID_HEX
+from maya_creds.vault.errors import CredentialError
+from maya_creds.vault.model import ID_HEX
 
 HEADER = b"Salted__"      # openssl enc marks a salted file with this
 ITERATIONS = 10_000       # the default of `openssl enc -pbkdf2`

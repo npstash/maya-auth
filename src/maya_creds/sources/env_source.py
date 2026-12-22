@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from maya_auth.errors import MissKind
-from maya_auth.records import Credential
-from maya_auth.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
+from maya_creds.errors import MissKind
+from maya_creds.records import Credential
+from maya_creds.sources.base import CredentialQuery, Lookup, Miss, SecretQuery, Source
 
 FILE_SUFFIX = "_FILE"
 

@@ -1,4 +1,4 @@
-"""The command `auth`: the CLI of the vault store.
+"""The command `creds`: the CLI of the vault store.
 
 The CLI takes the vault home with --vault-home DIR, or the vault name with --vault NAME. It
 finds `vaults/NAME` in the working folder or a parent folder. The CLI has no default vault.
@@ -11,15 +11,15 @@ import shlex
 import sys
 from pathlib import Path
 
-from maya_auth.vault import access_log, search, terminal
-from maya_auth.vault.errors import CredentialError
-from maya_auth.vault.keyfiles import key_provider
-from maya_auth.vault.model import Credential, check_name
-from maya_auth.vault.providers import Provider, automatic_providers
-from maya_auth.vault.push_enrol import push_enrol, push_enrol_plan
-from maya_auth.vault.store import Store
+from maya_creds.vault import access_log, search, terminal
+from maya_creds.vault.errors import CredentialError
+from maya_creds.vault.keyfiles import key_provider
+from maya_creds.vault.model import Credential, check_name
+from maya_creds.vault.providers import Provider, automatic_providers
+from maya_creds.vault.push_enrol import push_enrol, push_enrol_plan
+from maya_creds.vault.store import Store
 
-COMMAND = "auth"
+COMMAND = "creds"
 TEMPLATES = Path(__file__).resolve().parent / "templates"   # the files that create-vault puts next to a new vault
 
 
@@ -161,7 +161,7 @@ def _complete_vault(prefix: str, **_: object) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI. Give the exit code."""
     access_log.CLI = True
-    ap = argparse.ArgumentParser(prog=COMMAND, description="The vault CLI of maya-auth.")
+    ap = argparse.ArgumentParser(prog=COMMAND, description="The vault CLI of maya-creds.")
     where = ap.add_mutually_exclusive_group()
     where.add_argument("--vault-home", metavar="DIR", help="the folder of the vault")
     vault = where.add_argument("--vault", metavar="NAME",

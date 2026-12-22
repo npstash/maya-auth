@@ -1,7 +1,7 @@
 #!/bin/sh
-# Make the virtual environment of maya-auth and install the requirements into it.
+# Make the virtual environment of maya-creds and install the requirements into it.
 set -e
-prefix=/opt/maya-auth
+prefix=/opt/maya-creds
 venv="$prefix/.venv"
 
 # The major and minor version of a Python, e.g. 3.12.
@@ -23,8 +23,8 @@ case "$1" in
         fi
         if ! "$venv/bin/python" -m pip install --no-input --disable-pip-version-check \
                 -r "$prefix/requirements.txt"; then
-            echo "maya-auth: pip could not install $prefix/requirements.txt into $venv." >&2
-            echo "maya-auth: make sure that GitHub and PyPI are reachable, then run: dpkg --configure maya-auth" >&2
+            echo "maya-creds: pip could not install $prefix/requirements.txt into $venv." >&2
+            echo "maya-creds: make sure that GitHub and PyPI are reachable, then run: dpkg --configure maya-creds" >&2
             exit 1
         fi
         ;;

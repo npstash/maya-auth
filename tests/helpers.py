@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 from daemon_double import DaemonDouble
-from maya_auth import CredentialStoreError, SecretNotFoundError
-from maya_auth.vault import access_log, providers
-from maya_auth.vault import store as vs
+from maya_creds import CredentialStoreError, SecretNotFoundError
+from maya_creds.vault import access_log, providers
+from maya_creds.vault import store as vs
 
 TESTS = Path(__file__).resolve().parent
 SRC = TESTS.parent / "src"
@@ -30,7 +30,7 @@ def in_new_process(scenario: Callable[[], None], cwd: Path, env: Mapping[str, st
     """
     code = "\n".join([
         "import pathlib",
-        "from maya_auth.vault import access_log, providers, store",
+        "from maya_creds.vault import access_log, providers, store",
         "providers.PROVIDERS = []",
         "access_log.CLI = False",
         f"store.BACKUPS = pathlib.Path({str(cwd / 'backups')!r})",
@@ -64,7 +64,7 @@ def isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(vs, "BACKUPS", tmp_path / "backups")
     monkeypatch.setattr(providers, "PROVIDERS", [])
     monkeypatch.setattr(access_log, "CLI", False)
-    monkeypatch.delenv("AUTH_TRANSPORT_SOCKET", raising=False)
+    monkeypatch.delenv("CREDS_TRANSPORT_SOCKET", raising=False)
 
 
 @pytest.fixture
