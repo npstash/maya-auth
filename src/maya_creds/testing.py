@@ -1,10 +1,10 @@
 """Test helpers for the users of the credential store.
 
 make_vault() makes a vault for a test in a temporary folder. The vault source opens it with a
-plain clone key. The helper changes no module of maya_auth and uses no OS keyring.
+plain clone key. The helper changes no module of maya_creds and uses no OS keyring.
 
-    from maya_auth import CredentialStoreFactory, VaultHome
-    from maya_auth.testing import make_vault
+    from maya_creds import CredentialStoreFactory, VaultHome
+    from maya_creds.testing import make_vault
 
     home = make_vault(home=tmp_path / "vaults" / "vault-example", systems={"Example API 01": {"token": "t1"}})
     store = CredentialStoreFactory.vaults(homes=[VaultHome(name="vault-example", path=home)])
@@ -16,9 +16,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from secrets import token_urlsafe
 
-from maya_auth.errors import CredentialStoreError
-from maya_auth.vault.errors import CredentialError
-from maya_auth.vault.store import Store
+from maya_creds.errors import CredentialStoreError
+from maya_creds.vault.errors import CredentialError
+from maya_creds.vault.store import Store
 
 DEFAULT_RECIPIENT = "test-clone"
 

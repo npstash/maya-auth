@@ -233,3 +233,5 @@
 - 20261211-13 Opus-5.5 85c90f7af5b1 The socket client refuses a secrets.get result without url or authority_info, or with other members
 - 20261211-14 Opus-5.5 85c90f7af5b1 A FakeSystem without a FakeSecret gives a Credential without secrets
 - 20261211-15 Opus-5.5 85c90f7af5b1 The repr of a Credential does not show the secrets
+- 20261222-01 Nestor 5ca30bbe6054 Rename maya-auth to maya-creds completely: repository, wheel, import, apt package, release tag, command creds, environment variable CREDS_TRANSPORT_SOCKET and the backup folder; no old name stays
+- 20261222-02 Nestor 5ca30bbe6054 The cryptographic labels, the keyring service and the vault format keep their names, so that each existing vault opens

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Launcher of the command auth. Makes or updates the runtime in .venv/.
+# Launcher of the command creds. Makes or updates the runtime in .venv/.
 #   run.sh test [pytest args]   install the test dependencies and run the tests
-#   run.sh [args]               run the command auth
+#   run.sh [args]               run the command creds
 set -euo pipefail
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if ! cmp -s "$dir/requirements.txt" "$dir/.venv/requirements.txt" 2>/dev/null; then
@@ -16,4 +16,4 @@ if [[ "${1:-}" == "test" ]]; then
     "$dir/.venv/bin/python" -m pip install --quiet -r "$dir/requirements-dev.txt"
     exec "$dir/.venv/bin/python" -m pytest "$dir/tests" "$@"
 fi
-PYTHONPATH="$dir/src${PYTHONPATH:+:$PYTHONPATH}" exec "$dir/.venv/bin/python" -m maya_auth_cli "$@"
+PYTHONPATH="$dir/src${PYTHONPATH:+:$PYTHONPATH}" exec "$dir/.venv/bin/python" -m maya_creds_cli "$@"

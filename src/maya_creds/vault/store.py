@@ -38,15 +38,15 @@ from types import MappingProxyType
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from maya_auth.vault import access_log, clone_info, gitcmd, providers, terminal
-from maya_auth.vault.crypto import (admin_key, decrypt, encrypt, entry_id, fingerprint, load_public,
+from maya_creds.vault import access_log, clone_info, gitcmd, providers, terminal
+from maya_creds.vault.crypto import (admin_key, decrypt, encrypt, entry_id, fingerprint, load_public,
                                     new_master_key, new_private_key, oaep, public_pem, read_key, revision,
                                     seal, unseal)
-from maya_auth.vault.errors import CredentialError, NoWayToOpen
-from maya_auth.vault.keyfiles import ensure_ignored, key_provider, read_private, write_private
-from maya_auth.vault.model import (EDIT, EDIT_FIELDS, FORMAT, RECIPIENTS, Credential, Doc, Recipient,
+from maya_creds.vault.errors import CredentialError, NoWayToOpen
+from maya_creds.vault.keyfiles import ensure_ignored, key_provider, read_private, write_private
+from maya_creds.vault.model import (EDIT, EDIT_FIELDS, FORMAT, RECIPIENTS, Credential, Doc, Recipient,
                                    check_name, check_system, entry_doc, from_doc, write)
-from maya_auth.vault.providers import Provider
+from maya_creds.vault.providers import Provider
 
 BACKUPS: Path | None = None   # the folder of the backups; None: see backup_folder()
 
@@ -60,7 +60,7 @@ def backup_folder(home: Path) -> Path:
         return BACKUPS
     root = clone_info.root_repo(home)
     base = root if root is not None and root.resolve() != home.resolve() else home.resolve().parent
-    return base / ".local_assets" / "maya-auth-backups"
+    return base / ".local_assets" / "maya-creds-backups"
 
 
 class Store:
@@ -141,7 +141,7 @@ class Store:
             if not passphrase:
                 raise NoWayToOpen(
                     "no way to open the vault: no clone key opens it, and no passphrase was given. "
-                    "Enrol this clone with `auth enrol`")
+                    "Enrol this clone with `creds enrol`")
             try:
                 blob = self.key_enc.read_bytes()
             except FileNotFoundError:
@@ -449,7 +449,7 @@ class Store:
                 changed.append(f"clone_path {info['clone_path']}, not {root}")
         if changed:
             print(f"warning: recipients/{name}.inf of {self.home} is out of date ({'; '.join(changed)}). "
-                  "Run `auth refresh-inf` in this clone, then commit and push the vault home", file=sys.stderr)
+                  "Run `creds refresh-inf` in this clone, then commit and push the vault home", file=sys.stderr)
 
     def refresh_info(self, name: str | None = None) -> Path:
         """Write recipients/<name>.inf of a recipient of this clone again, with the current facts.

@@ -11,13 +11,13 @@ import pytest
 
 from daemon_double import DaemonDouble
 from helpers import daemons, isolate, workdir  # noqa: F401 - fixtures
-from maya_auth import Credential, CredentialStoreError
-from maya_auth.sources.secrets_client import RESPONSE_MAX, TIMEOUT_S, SecretsClient
+from maya_creds import Credential, CredentialStoreError
+from maya_creds.sources.secrets_client import RESPONSE_MAX, TIMEOUT_S, SecretsClient
 
 ROOT = Path(__file__).resolve().parent.parent
 VAULT = "vault-example"
 SYSTEM = "Example API 01"
-SOCKET = Path("auth.sock")
+SOCKET = Path("creds.sock")
 EMPTY = b'{"url": null, "authority_info": [], "secrets": {}}'
 
 
@@ -163,7 +163,7 @@ def test_a_daemon_that_does_not_answer_is_an_error(workdir: Path) -> None:
 
 
 def test_no_daemon_is_an_error(workdir: Path) -> None:
-    with pytest.raises(CredentialStoreError, match="the socket auth.sock cannot be used"):
+    with pytest.raises(CredentialStoreError, match="the socket creds.sock cannot be used"):
         SecretsClient(SOCKET).get(VAULT, SYSTEM)
 
 

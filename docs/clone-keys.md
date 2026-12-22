@@ -1,6 +1,6 @@
 # Clone keys — design
 
-Status: implemented in the package [maya_auth.vault](../src/maya_auth/vault/). Decisions: [ADL.md](../ADL.md), entries from `20261019-01`.
+Status: implemented in the package [maya_creds.vault](../src/maya_creds/vault/). Decisions: [ADL.md](../ADL.md), entries from `20261019-01`.
 
 Each clone opens the vault with its own key pair. Do not copy the master key to a clone.
 
@@ -348,7 +348,7 @@ time	vault	function	entry_id	caller
 | entry_id | The entry ID of the system: 32 hex digits. Empty if the operation has no system. |
 | caller | A file name in quotes. No path, arguments or function. |
 
-`auth --vault <vault> get-system <entry ID>` gives the system of an entry ID. It needs the passphrase.
+`creds --vault <vault> get-system <entry ID>` gives the system of an entry ID. It needs the passphrase.
 
 Example:
 
@@ -361,7 +361,7 @@ time	vault	function	entry_id	caller
 
 The tool finds the caller itself. The API has no caller parameter.
 
-- API: the file of the first stack frame outside the package `maya_auth`.
+- API: the file of the first stack frame outside the package `maya_creds`.
 - CLI on Linux: the script of the parent process, from `/proc`. If it is not a script, its executable.
 - CLI on Windows: no parent process. The file name of `sys.argv[0]`.
 

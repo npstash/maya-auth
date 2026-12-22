@@ -7,8 +7,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from maya_auth.vault import gitcmd
-from maya_auth.vault.errors import CredentialError
+from maya_creds.vault import gitcmd
+from maya_creds.vault.errors import CredentialError
 
 RECIPIENT_FILE = re.compile(r"^(.+)\.(pub|inf|master\.enc)$")
 

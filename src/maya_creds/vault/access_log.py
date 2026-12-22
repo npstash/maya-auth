@@ -8,10 +8,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import FrameType
 
-from maya_auth.vault.keyfiles import ensure_ignored
-from maya_auth.vault.model import LOG, write
+from maya_creds.vault.keyfiles import ensure_ignored
+from maya_creds.vault.model import LOG, write
 
-PACKAGE = Path(__file__).resolve().parents[1]   # the folder of maya_auth
+PACKAGE = Path(__file__).resolve().parents[1]   # the folder of maya_creds
 CLI = False   # the CLI sets it: then the caller is the parent process, not a Python frame
 SHELLS = re.compile(r"(ba|da|z|k|fi)?sh|python[0-9.]*|node|pwsh|perl|ruby")
 WITH_VALUE = {"--init-file", "--rcfile", "-o", "-O", "-W", "-X", "-m"}   # options that take the next argument

@@ -5,8 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from maya_auth.errors import MissKind
-from maya_auth.records import Credential
+from maya_creds.errors import MissKind
+from maya_creds.records import Credential
 
 
 @dataclass(frozen=True)

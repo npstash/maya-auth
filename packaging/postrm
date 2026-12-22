@@ -1,7 +1,7 @@
 #!/bin/sh
-# Delete the virtual environment of maya-auth, and the folder when it is empty.
+# Delete the virtual environment of maya-creds, and the folder when it is empty.
 set -e
-prefix=/opt/maya-auth
+prefix=/opt/maya-creds
 
 case "$1" in
     remove|purge)

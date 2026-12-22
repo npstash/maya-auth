@@ -7,15 +7,15 @@ import threading
 from collections.abc import Sequence
 from pathlib import Path
 
-from maya_auth.errors import CredentialStoreError
-from maya_auth.names import check_vault_name
-from maya_auth.records import FakeSecret, FakeSystem, VaultHome
-from maya_auth.sources.base import Source
-from maya_auth.sources.env_source import EnvSource
-from maya_auth.sources.fake_source import FakeSource
-from maya_auth.sources.socket_source import SOCKET_VARIABLE, SocketSource
-from maya_auth.sources.vault_source import VaultSource
-from maya_auth.store import _FACTORY_KEY, CredentialStore
+from maya_creds.errors import CredentialStoreError
+from maya_creds.names import check_vault_name
+from maya_creds.records import FakeSecret, FakeSystem, VaultHome
+from maya_creds.sources.base import Source
+from maya_creds.sources.env_source import EnvSource
+from maya_creds.sources.fake_source import FakeSource
+from maya_creds.sources.socket_source import SOCKET_VARIABLE, SocketSource
+from maya_creds.sources.vault_source import VaultSource
+from maya_creds.store import _FACTORY_KEY, CredentialStore
 
 # A process has one store. The flag never goes back to False.
 _store_lock = threading.Lock()
@@ -48,7 +48,7 @@ class CredentialStoreFactory:
         """The socket source, then the vault source, then the environment source.
 
         The socket path is `socket` if it is a text that is not empty, else the variable
-        AUTH_TRANSPORT_SOCKET. Without both, the store has no socket source. The vault source
+        CREDS_TRANSPORT_SOCKET. Without both, the store has no socket source. The vault source
         searches `vaults/<name>` from the working folder upwards and writes the access log.
         """
         _use_up()

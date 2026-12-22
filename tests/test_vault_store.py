@@ -1,4 +1,4 @@
-"""Tests of the vault store and the command auth, with temporary vaults in tmp_path."""
+"""Tests of the vault store and the command creds, with temporary vaults in tmp_path."""
 import base64
 from collections.abc import Callable
 import getpass
@@ -16,10 +16,10 @@ from pathlib import Path
 import pytest
 
 from helpers import isolate  # noqa: F401 - fixture
-from maya_auth_cli import cli
-from maya_auth.vault import access_log, clone_info, crypto, gitcmd, model, providers, push_enrol, terminal
-from maya_auth.vault import store as vs
-from maya_auth.vault.errors import CredentialError, NoWayToOpen
+from maya_creds_cli import cli
+from maya_creds.vault import access_log, clone_info, crypto, gitcmd, model, providers, push_enrol, terminal
+from maya_creds.vault import store as vs
+from maya_creds.vault.errors import CredentialError, NoWayToOpen
 
 PW = "test-passphrase"
 SYS = "Example API 01"
@@ -1201,7 +1201,7 @@ def test_cli_reads_no_variable_for_the_vault_home(tmp_path: Path, monkeypatch: p
     (tmp_path / "vaults" / "vault-x").mkdir(parents=True)
     (tmp_path / "mounted").mkdir()
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("AUTH_VAULT_HOME", str(tmp_path / "mounted"))
+    monkeypatch.setenv("CREDS_VAULT_HOME", str(tmp_path / "mounted"))
     assert cli.find_vault("vault-x") == tmp_path / "vaults" / "vault-x"
 
 
@@ -1260,10 +1260,10 @@ def test_the_default_backup_folder_is_above_the_vault_home(tmp_path: Path, monke
     monkeypatch.setattr(vs, "BACKUPS", None)
     monkeypatch.setattr(gitcmd, "output", lambda *a: None)         # tmp_path can be in a repository
     home = tmp_path / "vaults" / "vault-x"
-    assert vs.backup_folder(home) == tmp_path / "vaults" / ".local_assets" / "maya-auth-backups"
+    assert vs.backup_folder(home) == tmp_path / "vaults" / ".local_assets" / "maya-creds-backups"
     root = tmp_path / "root"
     monkeypatch.setattr(clone_info, "root_repo", lambda home: root)
-    assert vs.backup_folder(root / "vaults" / "vault-x") == root / ".local_assets" / "maya-auth-backups"
+    assert vs.backup_folder(root / "vaults" / "vault-x") == root / ".local_assets" / "maya-creds-backups"
 
 
 def test_create_vault_without_templates_writes_only_the_vault(tmp_path: Path) -> None:
@@ -1499,7 +1499,7 @@ def test_cli_transfer_asks_for_each_passphrase_only_in_a_terminal(two: Path, tmp
 # -- recommendation to rotate the master key --------------------------------------------------
 
 def rotation_command(home: Path) -> str:
-    return f"auth --vault-home {home} rotate-master-key"
+    return f"creds --vault-home {home} rotate-master-key"
 
 
 def test_cli_recommends_a_rotation_after_delete_and_move(two: Path, other: Path,
@@ -1528,7 +1528,7 @@ def test_cli_rotation_command_uses_the_vault_name(two: Path, monkeypatch: pytest
                                                   capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(cli, "find_vault", lambda name: two)
     assert cli.main(["--vault", "vault-x", "delete-system", "jira"]) == 0
-    assert "auth --vault vault-x rotate-master-key" in capsys.readouterr().out
+    assert "creds --vault vault-x rotate-master-key" in capsys.readouterr().out
 
 
 def test_copy_and_rename_recommend_no_rotation(two: Path, other: Path,

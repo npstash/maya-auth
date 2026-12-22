@@ -1,13 +1,13 @@
 name: Release
 
-# A tag maya-auth-vX.Y.Z releases the wheel maya-auth and the apt package maya-auth.
+# A tag maya-creds-vX.Y.Z releases the wheel maya-creds and the apt package maya-creds.
 # The tests run first on each supported Python. The tag version must equal packaging/VERSION and pyproject.toml.
 # The postinst of the .deb installs the wheel from this release. Thus the install test runs after the release.
 # Releases are immutable: if the install test fails, the release stays and gets a warning in its notes.
 
 on:
   push:
-    tags: ['maya-auth-v*']
+    tags: ['maya-creds-v*']
 
 permissions:
   contents: write
@@ -40,7 +40,7 @@ jobs:
         run: |
           version="$(tr -d '[:space:]' < packaging/VERSION)"
           project="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-          if [ "$TAG" != "maya-auth-v$version" ] || [ "$version" != "$project" ]; then
+          if [ "$TAG" != "maya-creds-v$version" ] || [ "$version" != "$project" ]; then
             echo "The tag $TAG, packaging/VERSION $version and pyproject.toml $project do not match." >&2
             exit 1
           fi
@@ -54,8 +54,8 @@ jobs:
       - name: Check the file names and write SHA256SUMS
         run: |
           version="$(tr -d '[:space:]' < packaging/VERSION)"
-          test -f "dist/maya_auth-$version-py3-none-any.whl"
-          test -f "dist/maya-auth_${version}_all.deb"
+          test -f "dist/maya_creds-$version-py3-none-any.whl"
+          test -f "dist/maya-creds_${version}_all.deb"
           cd dist && sha256sum *.whl *.deb > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
@@ -96,16 +96,16 @@ jobs:
           mkdir dist && cd dist
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --pattern SHA256SUMS
           sha256sum --check --ignore-missing SHA256SUMS
-      - name: Install the .deb in ${{ matrix.image }} and run auth --help
+      - name: Install the .deb in ${{ matrix.image }} and run creds --help
         env:
           IMAGE: ${{ matrix.image }}
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" -e DEBIAN_FRONTEND=noninteractive "$IMAGE" sh -euc '
             cd /dist
             apt-get update
-            apt-get install -y ./maya-auth_*_all.deb
-            auth --help
-            test -f /usr/share/bash-completion/completions/auth
+            apt-get install -y ./maya-creds_*_all.deb
+            creds --help
+            test -f /usr/share/bash-completion/completions/creds
           '
 
   mark-failed:

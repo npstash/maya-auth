@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from maya_auth.vault.errors import CredentialError
+from maya_creds.vault.errors import CredentialError
 
 
 def output(cwd: Path, *args: str) -> str | None:

@@ -9,10 +9,10 @@ from secrets import token_bytes
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from maya_auth.vault import providers
-from maya_auth.vault.errors import CredentialError
-from maya_auth.vault.model import IGNORED, write
-from maya_auth.vault.providers import Provider
+from maya_creds.vault import providers
+from maya_creds.vault.errors import CredentialError
+from maya_creds.vault.model import IGNORED, write
+from maya_creds.vault.providers import Provider
 
 PROVIDER_LINE = "credstore-provider:"  # first line of a key file that a provider unlocks
 WSL_FIX = ('add  options = "metadata"  under [automount] in /etc/wsl.conf, '

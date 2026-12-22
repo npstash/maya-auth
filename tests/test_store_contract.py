@@ -8,9 +8,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from helpers import in_new_process, isolate, show  # noqa: F401 - fixture
-from maya_auth import CredentialStore, CredentialStoreFactory, FakeSecret, FakeSystem, SecretNotFoundError, VaultHome
-from maya_auth.testing import make_vault
-from maya_auth.vault import store as vs
+from maya_creds import CredentialStore, CredentialStoreFactory, FakeSecret, FakeSystem, SecretNotFoundError, VaultHome
+from maya_creds.testing import make_vault
+from maya_creds.vault import store as vs
 
 VAULT = "vault-example"
 SYSTEMS = {"Example API 01": {"token": "t1", "user": "u1"}, "Example DB 01": {"password": "p1"}}

@@ -1,5 +1,13 @@
 # Releases
 
+## 0.0.6 — 2026-12-22 — 5ca30bbe6054
+
+### Functional changes
+- The project is maya-creds: the repository `npstash/maya-creds`, the wheel `maya-creds` with the import `maya_creds`, and the apt package `maya-creds`. The release tag is `maya-creds-vX.Y.Z`.
+- The command is `creds`, in `/usr/bin/creds`, with its bash completion.
+- The environment variable of the socket is `CREDS_TRANSPORT_SOCKET`.
+- The backups of the vault store go into `.local_assets/maya-creds-backups`.
+
 ## 0.0.5 — 2026-12-11 — 85c90f7af5b1
 
 ### Functional changes

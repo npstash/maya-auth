@@ -13,8 +13,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from maya_auth.vault import gitcmd
-from maya_auth.vault.model import write
+from maya_creds.vault import gitcmd
+from maya_creds.vault.model import write
 
 ID_LIMIT = 30                         # generated names: computer-user, without auto- and the date
 CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")   # Docker, Podman

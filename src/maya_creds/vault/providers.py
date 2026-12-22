@@ -9,8 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Mapping
 
-from maya_auth.vault.errors import CredentialError
-from maya_auth.vault.model import check_name
+from maya_creds.vault.errors import CredentialError
+from maya_creds.vault.model import check_name
 
 
 class Provider(ABC):
